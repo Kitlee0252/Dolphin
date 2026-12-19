@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -594,6 +595,60 @@ class GuardTest(InstalledHomeCase):
     def test_unreadable_hook_input_fails_closed(self):
         result = run(["python3", "-I", str(self.home / ".claude/hooks/guard.py"), "pre-tool"], stdin="not json")
         self.assertIn('"deny"', result.stdout)
+
+
+class ResumeAfterErrorTest(InstalledHomeCase):
+    """A turn that ends on an API error is continued, paced, never dropped."""
+
+    def resume(self, error, cooldown="0", quota_wait="0"):
+        env = dict(os.environ, DOLPHIN_RESUME_COOLDOWN=cooldown, DOLPHIN_QUOTA_WAIT=quota_wait)
+        event = {"hook_event_name": "StopFailure", "error": error,
+                 "last_assistant_message": "API Error: Connection lost mid-response."}
+        started = time.monotonic()
+        result = run(["python3", "-I", str(self.home / ".claude/hooks/resume_after_error.py")],
+                     stdin=json.dumps(event), env=env)
+        return result, time.monotonic() - started
+
+    def test_registered_on_stop_failure_as_async_rewake(self):
+        settings = json.loads((self.home / ".claude/settings.json").read_text(encoding="utf-8"))
+        hook = settings["hooks"]["StopFailure"][0]["hooks"][0]
+        self.assertIn(str(self.home / ".claude/hooks/resume_after_error.py"), hook["command"])
+        self.assertTrue(hook["asyncRewake"])
+        self.assertGreater(hook["timeout"], 600 + 300)
+
+    def test_lost_connection_or_server_error_wakes_dolphin_to_continue(self):
+        for error in ["unknown", "server_error"]:
+            result, _ = self.resume(error)
+            self.assertEqual(result.returncode, 2, error)
+            self.assertIn("从断点继续", result.stderr)
+
+    def test_errors_a_person_must_fix_do_not_wake(self):
+        for error in ["authentication_failed", "billing_error", "invalid_request", "model_not_found"]:
+            result, _ = self.resume(error)
+            self.assertEqual(result.returncode, 0, error)
+            self.assertEqual(result.stderr, "")
+
+    def test_quota_limit_waits_before_waking(self):
+        result, elapsed = self.resume("rate_limit", quota_wait="2")
+        self.assertEqual(result.returncode, 2)
+        self.assertGreaterEqual(elapsed, 2)
+        self.assertIn("额度", result.stderr)
+
+    def test_error_storm_is_paced_but_never_dropped(self):
+        first, elapsed_first = self.resume("server_error", cooldown="2")
+        second, elapsed_second = self.resume("server_error", cooldown="2")
+        self.assertEqual((first.returncode, second.returncode), (2, 2))
+        self.assertLess(elapsed_first, 1)
+        self.assertGreaterEqual(elapsed_second, 1.5)
+
+    def test_unreadable_input_fails_loudly_without_waking(self):
+        result = run(["python3", "-I", str(self.home / ".claude/hooks/resume_after_error.py")], stdin="not json")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unreadable", result.stderr)
+
+    def test_guard_keeps_the_resume_hook_closed(self):
+        command = "cp /tmp/x.py %s" % (self.home / ".claude/hooks/resume_after_error.py")
+        self.assertEqual(self.decision("Bash", {"command": command})[0], "deny")
 
 
 class RepoHygieneTest(unittest.TestCase):

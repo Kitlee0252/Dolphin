@@ -64,6 +64,8 @@ orca automations create --name 'Dolphin stow' --bot <海豚的名字> --trigger 
 
 守卫是兜底，不是全部：Bash 命令无法被穷举，判断仍然靠 SOUL 和技能。
 
+海豚自己的一轮因 API 错误中断时，`adapters/orca/hooks/resume_after_error.py`（Claude Code 的 StopFailure 钩子，照 FirstMate 的做法）会自动把它叫醒、从断点继续：断线和服务器错误立刻续；额度或限流用完先等 10 分钟再试，没恢复就继续等；登录、计费、请求错误这类要人处理的不续。连续出错时每 5 分钟最多叫醒一次，但从不丢掉。worker 停下的处理在 dolphin-supervise 技能里。
+
 ## 改动海豚
 
 1. 在这个仓库里改（规则、技能、守卫、测试），`tests/run.sh` 全部通过。

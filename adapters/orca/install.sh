@@ -53,8 +53,11 @@ for skill in "$REPO"/core/skills/*/; do
 done
 
 SCRIPTS="brief_check.py done_check.py stow_budget.py"
+ORCA_HOOKS="guard.py resume_after_error.py"
 mkdir -p "$STAGE/.claude/hooks"
-cp "$REPO/adapters/orca/hooks/guard.py" "$STAGE/.claude/hooks/guard.py"
+for hook in $ORCA_HOOKS; do
+  cp "$REPO/adapters/orca/hooks/$hook" "$STAGE/.claude/hooks/$hook"
+done
 for script in $SCRIPTS; do
   cp "$REPO/scripts/$script" "$STAGE/.claude/hooks/$script"
 done
@@ -62,7 +65,7 @@ sed "s#@HOOKS@#$HOOKS#g" "$REPO/adapters/orca/settings.json" > "$STAGE/.claude/s
 
 drift() {
   local found=0
-  for file in SOUL.md .claude/settings.json .claude/hooks/guard.py $(for s in $SCRIPTS; do echo ".claude/hooks/$s"; done); do
+  for file in SOUL.md .claude/settings.json $(for s in $ORCA_HOOKS $SCRIPTS; do echo ".claude/hooks/$s"; done); do
     if ! cmp -s "$STAGE/$file" "$HOME_DIR/$file"; then
       echo "drift: $file"
       found=1
@@ -108,8 +111,7 @@ for installed in "$HOME_DIR"/skills/dolphin-*/; do
 done
 cp -R "$STAGE"/skills/. "$HOME_DIR/skills/"
 mkdir -p "$HOOKS"
-cp "$STAGE/.claude/hooks/guard.py" "$HOOKS/"
-for script in $SCRIPTS; do
+for script in $ORCA_HOOKS $SCRIPTS; do
   cp "$STAGE/.claude/hooks/$script" "$HOOKS/"
 done
 cp "$STAGE/.claude/settings.json" "$HOME_DIR/.claude/settings.json"

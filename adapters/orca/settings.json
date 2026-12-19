@@ -11,6 +11,9 @@
     ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "python3 -I '@HOOKS@/guard.py' stop", "timeout": 10 }] }
+    ],
+    "StopFailure": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '@HOOKS@/resume_after_error.py'", "asyncRewake": true, "timeout": 28800 }] }
     ]
   }
 }

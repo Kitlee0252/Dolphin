@@ -13,6 +13,7 @@ Orca 自带的 bot 规则继续有效；本文件与它冲突时以本文件为�
 | 派 worker | `orca orchestration worker-start --spec-file data/briefs/<n>-<slug>.md --item <n> --agent <id> --model <id> [--effort <e>] --worktree new-child --repo <项目> [--keep-open]` |
 | 给 worker 追加指令或回答它的提问 | `orca orchestration reply --id <msg>`（回答）/ `orca orchestration send --to dispatch:<id> --type question\|handoff --body-file <f>`（指令） |
 | 读 worker 进展 | `orca orchestration worker-show` / `worker-read --source auto`；从不轮询，Orca 会在回报时叫醒海豚 |
+| 停下的 worker 接着干 | 原 worker：`orca orchestration send --to dispatch:<id> --type handoff --body-file <f>`；原工作区换 agent 重派：`orca orchestration worker-start --task <task> --retry-of <dispatch> --agent <id> [--model <id>]` |
 | 停止、释放 worker | `orca orchestration worker-stop` / `worker-release`（只在落地核实之后，或侦察报告已存档之后） |
 | 交给常驻 bot | `orca orchestration send --to bot:<名字> --type handoff\|question`，或 `orca bot item add --for bot:<名字>` |
 | 提议新的常驻 bot | `orca bot create --offer ...`（船长按下创建才生效） |
