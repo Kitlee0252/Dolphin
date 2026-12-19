@@ -4,7 +4,8 @@
 #   adapters/orca/install.sh [--home DIR] [--check]
 #
 # Managed (overwritten): SOUL.md, skills/dolphin-*/, .claude/hooks/, .claude/settings.json.
-# Created only when missing, never overwritten: data/ (the captain's private master store).
+# Created only when missing, never overwritten: data/ (the captain's private master store),
+#   including data/startup-memory-budget (default 7500, as in FirstMate).
 # Never touched: AGENTS.md, CLAUDE.md, bot.json (Orca's), MEMORY.md, memory/.
 # --check renders into a scratch folder and reports drift without changing the home.
 set -euo pipefail
@@ -51,14 +52,17 @@ for skill in "$REPO"/core/skills/*/; do
   cp -R "${skill%/}" "$STAGE/skills/$name"
 done
 
+SCRIPTS="brief_check.py done_check.py stow_budget.py"
 mkdir -p "$STAGE/.claude/hooks"
 cp "$REPO/adapters/orca/hooks/guard.py" "$STAGE/.claude/hooks/guard.py"
-cp "$REPO/scripts/brief_check.py" "$STAGE/.claude/hooks/brief_check.py"
+for script in $SCRIPTS; do
+  cp "$REPO/scripts/$script" "$STAGE/.claude/hooks/$script"
+done
 sed "s#@HOOKS@#$HOOKS#g" "$REPO/adapters/orca/settings.json" > "$STAGE/.claude/settings.json"
 
 drift() {
   local found=0
-  for file in SOUL.md .claude/settings.json .claude/hooks/guard.py .claude/hooks/brief_check.py; do
+  for file in SOUL.md .claude/settings.json .claude/hooks/guard.py $(for s in $SCRIPTS; do echo ".claude/hooks/$s"; done); do
     if ! cmp -s "$STAGE/$file" "$HOME_DIR/$file"; then
       echo "drift: $file"
       found=1
@@ -104,7 +108,10 @@ for installed in "$HOME_DIR"/skills/dolphin-*/; do
 done
 cp -R "$STAGE"/skills/. "$HOME_DIR/skills/"
 mkdir -p "$HOOKS"
-cp "$STAGE/.claude/hooks/guard.py" "$STAGE/.claude/hooks/brief_check.py" "$HOOKS/"
+cp "$STAGE/.claude/hooks/guard.py" "$HOOKS/"
+for script in $SCRIPTS; do
+  cp "$STAGE/.claude/hooks/$script" "$HOOKS/"
+done
 cp "$STAGE/.claude/settings.json" "$HOME_DIR/.claude/settings.json"
 
 mkdir -p "$HOME_DIR/data/briefs"
@@ -112,6 +119,7 @@ for template in "$REPO"/core/data-skeleton/*.md; do
   target="$HOME_DIR/data/$(basename "$template")"
   [ -e "$target" ] || cp "$template" "$target"
 done
+[ -e "$HOME_DIR/data/startup-memory-budget" ] || printf '7500\n' > "$HOME_DIR/data/startup-memory-budget"
 
 commit="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 if [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]; then

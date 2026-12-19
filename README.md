@@ -12,9 +12,11 @@
 | --- | --- | --- |
 | `VISION.md` | 北极星：接受什么、抵制什么 | 无关 |
 | `core/SOUL.md` | 海豚的操作约定：依据、三类决定、关口、生命周期、硬规则 | 无关 |
-| `core/skills/dolphin-*/` | 按需加载的流程：派工、监督、验收、决定、守约、记录、改进自己 | 无关 |
+| `core/skills/dolphin-*/` | 按需加载的流程：派工（含各交付方式的完成定义）、监督、验收、决定、守约、记录、收舱整理、改进自己 | 无关 |
 | `core/data-skeleton/` | 私人资料的格式骨架（不含任何私人内容） | 无关 |
 | `scripts/brief_check.py` | 任务书检查：一份任务书是不是完整的约定 | 无关 |
+| `scripts/done_check.py` | 完成核对：worker 说的 PR、提交、落地是否属实（只读 git 和 gh） | 无关 |
+| `scripts/stow_budget.py` | 启动记忆预算：报告估算用量；判断今天要不要收舱 | 无关 |
 | `adapters/orca/` | Orca 适配层：原语对照、守卫钩子、安装脚本 | Orca 专用 |
 | `tests/` | 行为测试 | — |
 
@@ -31,10 +33,22 @@ adapters/orca/install.sh --check          # 只检查家目录是否和仓库一
 安装是单向的：仓库 → 家目录。
 
 - 覆盖：`SOUL.md`、`skills/dolphin-*/`、`.claude/hooks/`、`.claude/settings.json`。
-- 只在缺失时创建，从不覆盖：`data/`。
+- 只在缺失时创建，从不覆盖：`data/`（包括启动记忆预算 `data/startup-memory-budget`，默认 7500）。
 - 从不碰：Orca 自己的 `AGENTS.md`、`CLAUDE.md`、`bot.json`，以及 `MEMORY.md`、`memory/`。
 
 装完后在海豚的 Home Chat 里开新对话，它才会重新读 SOUL.md。
+
+bot 的显示名在 Orca 界面里改；从不改家目录的文件夹名，否则 Orca 和钩子都找不到它。
+
+第一次安装后，建一条每天的收舱定时任务（只在需要时才真正运行）：
+
+```sh
+H=~/.orca/bots/bot
+orca automations create --name 'Dolphin stow' --bot <海豚的名字> --trigger daily --time 09:00 \
+  --runs-in new --agent claude --results-to none \
+  --precheck "python3 -I $H/.claude/hooks/stow_budget.py due --data $H/data" \
+  --prompt '定时检查报告 stow due：按 dolphin-stow 做一次完整整理，回执写在新建的整理事项上。'
+```
 
 ## 机制强制的部分
 
@@ -42,7 +56,9 @@ adapters/orca/install.sh --check          # 只检查家目录是否和仓库一
 
 - 海豚只能写自己家目录的 `data/`、`memory/`、`MEMORY.md`；项目文件、`SOUL.md`、`skills/`、`.claude/` 一律拒绝。
 - 海豚不亲手跑会改动仓库或线上的命令（git 提交推送合并、gh 改动、包管理、部署）；读命令照常。
-- 派 worker 必须挂事项、用任务书文件，任务书要通过 `brief_check`；ship 代码任务书必须原样带上船长的编码原则。
+- 派 worker 必须挂事项、用任务书文件，任务书要通过 `brief_check`；ship 代码任务书必须原样带上船长的编码原则，以及与交付方式对应的完成定义（`definition-of-done.md` 的那一节）。
+- ship 事项关闭（`orca bot item done`）前，任务书里的 `Landed:` 行要通过 `done_check landed`；ship 事项不许强制关闭。
+- 海豚可以运行装在 `.claude/hooks/` 里的核对脚本（brief_check、done_check、stow_budget），但不能改它们或守卫的任何文件。
 - 一次性等待必须挂在事项上。
 - 船长当场的例外：船长消息里有一行以"海豚亲手"开头，这一轮放行；一轮结束即失效，守卫自己的文件始终不放行。
 

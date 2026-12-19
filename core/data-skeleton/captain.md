@@ -1,4 +1,5 @@
 # 船长的偏好和长期规则
+<!-- memory tiers: see the dolphin-stow skill -->
 
 <!-- 私人资料，只在海豚家目录的 data/ 里，从不进入 Dolphin 仓库。
      每条尽量保留船长的原话和日期；按领域或项目分节。

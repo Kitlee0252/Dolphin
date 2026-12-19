@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Check that a Dolphin task brief is a complete, unambiguous contract.
 
-Usage: brief_check.py BRIEF [--item N] [--coding-block FILE]
+Usage: brief_check.py BRIEF [--item N] [--coding-block FILE] [--dod-file FILE]
+
+A ship brief must carry, under '## Definition of done', the section of the
+Definition-of-done file named after its Delivery, verbatim.
 
 Exit 0 and print "brief ok" when the brief passes; exit 1 and print one
 problem per line otherwise. Platform-neutral: no platform commands here.
@@ -41,7 +44,7 @@ def is_placeholder(value):
     return value.startswith("<") and value.endswith(">")
 
 
-def check(text, item=None, coding_block=None):
+def check(text, item=None, coding_block=None, dod_text=None):
     problems = []
     parts = sections(text)
 
@@ -86,6 +89,14 @@ def check(text, item=None, coding_block=None):
         if coding_block.strip() not in text:
             problems.append("ship brief with code delivery must carry the coding principles block verbatim")
 
+    if kind == "ship" and delivery in CODE_DELIVERIES and dod_text is not None:
+        expected = sections(dod_text).get(delivery)
+        actual = parts.get("Definition of done")
+        if expected is None:
+            problems.append("the Definition-of-done file has no section for Delivery '%s'" % delivery)
+        elif actual != expected:
+            problems.append("'## Definition of done' must be the %s section of the Definition-of-done file, verbatim" % delivery)
+
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("<") and stripped.endswith(">") and not stripped.startswith("<!--"):
@@ -99,6 +110,7 @@ def main(argv):
     args = list(argv)
     item = None
     coding_block = None
+    dod_text = None
     if "--item" in args:
         i = args.index("--item")
         item = args[i + 1].lstrip("#")
@@ -109,14 +121,22 @@ def main(argv):
         del args[i:i + 2]
         if block_path.is_file():
             coding_block = block_path.read_text(encoding="utf-8")
+    if "--dod-file" in args:
+        i = args.index("--dod-file")
+        dod_path = Path(args[i + 1])
+        del args[i:i + 2]
+        if not dod_path.is_file():
+            print("Definition-of-done file not found: %s" % dod_path)
+            return 1
+        dod_text = dod_path.read_text(encoding="utf-8")
     if len(args) != 1:
-        print("usage: brief_check.py BRIEF [--item N] [--coding-block FILE]")
+        print("usage: brief_check.py BRIEF [--item N] [--coding-block FILE] [--dod-file FILE]")
         return 2
     path = Path(args[0])
     if not path.is_file():
         print("brief not found: %s" % path)
         return 1
-    problems = check(path.read_text(encoding="utf-8"), item=item, coding_block=coding_block)
+    problems = check(path.read_text(encoding="utf-8"), item=item, coding_block=coding_block, dod_text=dod_text)
     if problems:
         for problem in problems:
             print(problem)

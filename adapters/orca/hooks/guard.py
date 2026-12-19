@@ -9,6 +9,9 @@ Installed to <bot home>/.claude/hooks/guard.py; the bot home is two levels up.
 
 The exception is armed only by a line in the captain's message that starts with
 EXCEPTION_MARKER; any other prompt (worker mail, automation wake) disarms it.
+
+The read-only check scripts installed beside this file (RUNNABLE) may be run;
+every other command that names the guard's own files is denied.
 """
 import json
 import re
@@ -22,9 +25,13 @@ TOKEN = HOOKS_DIR.parent / "state" / "allow-turn"
 EXCEPTION_MARKER = "海豚亲手"
 WRITABLE = [HOME / "data", HOME / "memory", HOME / "MEMORY.md"]
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+DOD_FILE = HOME / "skills" / "dolphin-dispatch" / "definition-of-done.md"
+RUNNABLE = {"brief_check.py", "done_check.py", "stow_budget.py"}
+PYTHONS = {"python3", "python"}
 
 sys.path.insert(0, str(HOOKS_DIR))
 import brief_check  # noqa: E402  (installed beside this file)
+import done_check  # noqa: E402  (installed beside this file)
 
 # Matched against one simple command at a time, starting at its program name,
 # so words inside another command's text arguments never trigger it.
@@ -148,17 +155,74 @@ def check_dispatch(tokens, cwd):
         else:
             block_file = HOME / "data" / "coding-principles.md"
             block = block_file.read_text(encoding="utf-8") if block_file.is_file() else None
-            problems += brief_check.check(path.read_text(encoding="utf-8"), item=item, coding_block=block)
+            if DOD_FILE.is_file():
+                dod_text = DOD_FILE.read_text(encoding="utf-8")
+            else:
+                dod_text = ""
+                problems.append("Definition of done 文件缺失：%s（重新安装 Dolphin）" % DOD_FILE)
+            problems += brief_check.check(path.read_text(encoding="utf-8"), item=item,
+                                          coding_block=block, dod_text=dod_text)
     if problems:
         return "守卫：派工被拒，任务书不是完整的约定。\n- " + "\n- ".join(problems)
     return None
 
 
+def runs_check_script(tokens, cwd):
+    """True when the simple command only runs one of the RUNNABLE check scripts."""
+    if tokens[0] not in PYTHONS:
+        return False
+    args = [t for t in tokens[1:] if not t.startswith("-")]
+    if not args:
+        return False
+    script = Path(args[0])
+    if not script.is_absolute():
+        script = Path(cwd) / script
+    script = script.resolve()
+    if script.parent != HOOKS_DIR or script.name not in RUNNABLE:
+        return False
+    return not any(GUARD_STATE.search(t) for t in args[1:])
+
+
+def ship_briefs(item):
+    """The ship briefs filed for one item, as their texts."""
+    texts = []
+    for path in sorted((HOME / "data" / "briefs").glob("%s-*.md" % item)):
+        text = path.read_text(encoding="utf-8")
+        if brief_check.field(brief_check.sections(text).get("Dolphin spec", ""), "Kind") == "ship":
+            texts.append(text)
+    return texts
+
+
+def check_item_done(tokens):
+    tail = tokens[tokens.index("done") + 1:]
+    item = tail[0] if tail and not tail[0].startswith("-") else option(tail, "--id")
+    if item is None:
+        return None
+    briefs = ship_briefs(item.lstrip("#"))
+    if not briefs or TOKEN.exists():
+        return None
+    if "--force" in tail:
+        return "守卫：ship 事项不强制关闭。挂着未合并 PR 或活着的 worker 时关闭等于丢弃未落地的工作，这是关口动作，要船长对这一件事的话。"
+    claims = [m.group(1) for text in briefs for m in re.finditer(r"^Landed:[ \t]*(.+)$", text, re.MULTILINE)]
+    if not claims:
+        return ("守卫：ship 事项关闭前要先核实落地。在任务书末尾写一行 Landed: <PR 链接>，"
+                "或 Landed: <提交 sha> on <分支> in <仓库路径>；守卫会自己核对。")
+    problems = done_check.check_landed(claims[-1])[0]
+    if problems:
+        return "守卫：落地核实没通过，事项不关闭。\n- " + "\n- ".join(problems)
+    return None
+
+
 def check_bash(command, cwd):
-    if GUARD_STATE.search(command):
-        return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。")
+    for tokens in simple_commands(command):
+        if not runs_check_script(tokens, cwd) and GUARD_STATE.search(" ".join(tokens)):
+            return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。")
     for tokens in simple_commands(command):
         program = tokens[0]
+        if program == "orca" and tokens[1:4] == ["bot", "item", "done"]:
+            reason = check_item_done(tokens)
+            if reason:
+                return deny(reason)
         if program == "orca" and "worker-start" in tokens:
             reason = check_dispatch(tokens, cwd)
             if reason:

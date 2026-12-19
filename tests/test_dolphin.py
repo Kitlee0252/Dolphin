@@ -13,8 +13,18 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 INSTALL = REPO / "adapters" / "orca" / "install.sh"
 BRIEF_CHECK = REPO / "scripts" / "brief_check.py"
+DONE_CHECK = REPO / "scripts" / "done_check.py"
+STOW_BUDGET = REPO / "scripts" / "stow_budget.py"
+DOD_FILE = REPO / "core" / "skills" / "dolphin-dispatch" / "definition-of-done.md"
 
 CODING_BLOCK = "Coding principles:\n- TDD: write failing tests first, then code.\n"
+
+
+def dod(delivery):
+    """The Definition of done section for one Delivery, as the brief must carry it."""
+    text = DOD_FILE.read_text(encoding="utf-8")
+    body = text.split("\n## %s\n" % delivery, 1)[1]
+    return body.split("\n## ", 1)[0].strip()
 
 GOOD_SHIP = """# Fix the checkout button
 
@@ -38,14 +48,73 @@ Boundaries: No merge, no production data, no real payments.
 Coding principles:
 - TDD: write failing tests first, then code.
 
+## Definition of done
+
+@DOD@
+
 ## Report
 
 - Report with evidence.
-"""
+""".replace("@DOD@", dod("direct-PR"))
+
+SHA = "3f2c9a1b7e4d5c6a8b9f0e1d2c3b4a5f6e7d8c9b"
 
 
-def run(args, stdin=None, env=None):
-    return subprocess.run(args, input=stdin, capture_output=True, text=True, env=env)
+def run(args, stdin=None, env=None, cwd=None):
+    return subprocess.run(args, input=stdin, capture_output=True, text=True, env=env, cwd=cwd)
+
+
+def write_file(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+class StubGh:
+    """A fake `gh` first on PATH that prints a canned `gh pr view --json` answer."""
+
+    def __init__(self, root):
+        self.bin = root / "stub-bin"
+        self.bin.mkdir()
+        script = self.bin / "gh"
+        script.write_text('#!/bin/sh\necho "$@" >> "%s/calls"\ncat "%s/answer"\nexit "$(cat "%s/exit")"\n'
+                          % (self.bin, self.bin, self.bin), encoding="utf-8")
+        script.chmod(0o755)
+        self.answer({})
+
+    def answer(self, payload, code=0):
+        (self.bin / "answer").write_text(json.dumps(payload), encoding="utf-8")
+        (self.bin / "exit").write_text(str(code), encoding="utf-8")
+
+    def env(self):
+        env = dict(os.environ)
+        env["PATH"] = "%s:%s" % (self.bin, env.get("PATH", ""))
+        return env
+
+
+def pr(state="OPEN", draft=False, head=SHA, checks=None):
+    if checks is None:
+        checks = [{"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+    return {"url": "https://github.com/example/site/pull/7", "state": state, "isDraft": draft,
+            "headRefOid": head, "statusCheckRollup": checks}
+
+
+def git(repo, *args):
+    result = run(["git", "-C", str(repo), *args])
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def make_repo(root):
+    """A repo with main at one commit and a feature branch one commit ahead."""
+    repo = root / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base")
+    git(repo, "checkout", "-q", "-b", "feature")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "work")
+    git(repo, "checkout", "-q", "main")
+    return repo, git(repo, "rev-parse", "main"), git(repo, "rev-parse", "feature")
 
 
 def brief_check(text, *extra):
@@ -104,6 +173,161 @@ class BriefCheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("Boundaries", result.stdout)
 
+    def test_ship_brief_must_carry_the_definition_of_done_for_its_delivery(self):
+        self.assertEqual(brief_check(GOOD_SHIP, "--dod-file", str(DOD_FILE)).returncode, 0)
+        wrong = GOOD_SHIP.replace(dod("direct-PR"), dod("local-only"))
+        result = brief_check(wrong, "--dod-file", str(DOD_FILE))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Definition of done", result.stdout)
+        self.assertIn("direct-PR", result.stdout)
+        missing = GOOD_SHIP.replace("## Definition of done\n\n" + dod("direct-PR") + "\n\n", "")
+        result = brief_check(missing, "--dod-file", str(DOD_FILE))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Definition of done", result.stdout)
+
+    def test_scout_brief_needs_no_definition_of_done(self):
+        text = GOOD_SHIP.replace("Kind: ship", "Kind: scout").replace("Delivery: direct-PR", "Delivery: report-only")
+        text = text.replace("## Definition of done\n\n" + dod("direct-PR") + "\n\n", "")
+        self.assertEqual(brief_check(text, "--dod-file", str(DOD_FILE)).returncode, 0)
+
+
+class DoneCheckTest(unittest.TestCase):
+    """A worker's done claim is checked against the live forge and repo, never taken on its word."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.gh = StubGh(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def check(self, *args):
+        return run(["python3", "-I", str(DONE_CHECK), *args], env=self.gh.env())
+
+    def test_ready_pr_with_named_head_and_green_checks_passes(self):
+        self.gh.answer(pr())
+        result = self.check("pr", "https://github.com/example/site/pull/7", "--head", SHA[:12])
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("ok:", result.stdout)
+
+    def test_pr_claims_that_do_not_hold_fail(self):
+        cases = {
+            "draft": pr(draft=True),
+            "head": pr(head="9" * 40),
+            "MERGED": pr(state="MERGED"),
+            "failing": pr(checks=[{"__typename": "CheckRun", "name": "e2e", "status": "COMPLETED", "conclusion": "FAILURE"}]),
+            "pending": pr(checks=[{"__typename": "StatusContext", "context": "deploy", "state": "PENDING"}]),
+            "no checks": pr(checks=[]),
+        }
+        for word, payload in cases.items():
+            self.gh.answer(payload)
+            result = self.check("pr", "https://github.com/example/site/pull/7", "--head", SHA)
+            self.assertEqual(result.returncode, 1, word)
+            self.assertIn(word, result.stdout, word)
+
+    def test_no_checks_is_allowed_only_when_checks_are_optional(self):
+        self.gh.answer(pr(checks=[]))
+        result = self.check("pr", "https://github.com/example/site/pull/7", "--head", SHA, "--checks", "optional")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_unreadable_forge_fails_instead_of_passing(self):
+        self.gh.answer({}, code=1)
+        result = self.check("pr", "https://github.com/example/site/pull/7", "--head", SHA)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("gh", result.stdout)
+
+    def test_local_branch_tip_must_be_the_named_head(self):
+        repo, base, tip = make_repo(self.tmp)
+        self.assertEqual(self.check("branch", str(repo), "feature", "--head", tip).returncode, 0)
+        result = self.check("branch", str(repo), "feature", "--head", base)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("tip", result.stdout)
+        self.assertEqual(self.check("branch", str(repo), "nope", "--head", tip).returncode, 1)
+
+    def test_landed_means_merged_pr_or_commit_on_target_branch(self):
+        self.gh.answer(pr(state="MERGED"))
+        self.assertEqual(self.check("landed", "https://github.com/example/site/pull/7").returncode, 0)
+        self.gh.answer(pr(state="CLOSED"))
+        result = self.check("landed", "https://github.com/example/site/pull/7")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("CLOSED", result.stdout)
+        repo, base, tip = make_repo(self.tmp)
+        self.assertEqual(self.check("landed", "%s on main in %s" % (base, repo)).returncode, 0)
+        result = self.check("landed", "%s on main in %s" % (tip, repo))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not on main", result.stdout)
+        self.assertEqual(self.check("landed", "shipped it").returncode, 1)
+
+
+class StowBudgetTest(unittest.TestCase):
+    """Startup-memory accounting for dolphin-stow: ceil(UTF-8 bytes / 3) per file."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.data = self.tmp / "data"
+        write_file(self.data / "startup-memory-budget", "100\n")
+        write_file(self.data / "captain.md", "a" * 30)
+        write_file(self.data / "grants.md", "b" * 31)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def budget(self, mode):
+        return run(["python3", "-I", str(STOW_BUDGET), mode, "--data", str(self.data)])
+
+    def test_report_counts_startup_files_and_watches_projects(self):
+        write_file(self.data / "projects.md", "c" * 3000)
+        result = self.budget("report")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertIn("effective_budget_tokens=100", lines)
+        self.assertIn("file=data/captain.md bytes=30 estimated_tokens=10 status=present", lines)
+        self.assertIn("file=data/grants.md bytes=31 estimated_tokens=11 status=present", lines)
+        self.assertIn("file=data/learnings.md bytes=0 estimated_tokens=0 status=absent", lines)
+        self.assertIn("total_estimated_tokens=21", lines)
+        self.assertIn("budget_status=within-budget", lines)
+        self.assertIn("watched=data/projects.md bytes=3000 estimated_tokens=1000 status=present", lines)
+
+    def test_report_flags_over_budget(self):
+        write_file(self.data / "learnings.md", "学" * 100)
+        self.assertIn("budget_status=over-budget", self.budget("report").stdout.splitlines())
+
+    def test_absent_or_malformed_budget_is_an_error_not_a_default(self):
+        for value in [None, "7500 tokens\n", "0\n", "7500", "75\n00\n"]:
+            path = self.data / "startup-memory-budget"
+            if value is None:
+                path.unlink()
+            else:
+                path.write_text(value, encoding="utf-8")
+            result = self.budget("report")
+            self.assertEqual(result.returncode, 2, repr(value))
+            self.assertIn("startup-memory-budget", result.stderr, repr(value))
+
+    def test_due_wakes_once_per_growth_and_once_per_overrun(self):
+        self.assertEqual(self.budget("due").returncode, 1)
+        with open(self.data / "learnings.md", "a", encoding="utf-8") as handle:
+            handle.write("x" * 210)
+        self.assertEqual(self.budget("due").returncode, 1)
+        with open(self.data / "learnings.md", "a", encoding="utf-8") as handle:
+            handle.write("x" * 800)
+        result = self.budget("due")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("learnings.md grew", result.stdout)
+        self.assertIn("over-budget", result.stdout)
+        self.assertEqual(self.budget("due").returncode, 1)
+        (self.data / "learnings.md").write_text("", encoding="utf-8")
+        self.assertEqual(self.budget("due").returncode, 1)
+        write_file(self.data / "learnings.md", "x" * 600)
+        result = self.budget("due")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("over-budget", result.stdout)
+
+    def test_due_wakes_on_a_broken_budget_instead_of_staying_silent(self):
+        (self.data / "startup-memory-budget").unlink()
+        result = self.budget("due")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("startup-memory-budget", result.stdout)
+
 
 class InstalledHomeCase(unittest.TestCase):
     """A fresh fake Orca bot home with Dolphin installed into it."""
@@ -124,12 +348,12 @@ class InstalledHomeCase(unittest.TestCase):
         result = run(["bash", str(INSTALL), "--home", str(self.home), *extra])
         return result
 
-    def guard(self, mode, event):
+    def guard(self, mode, event, env=None):
         return run(["python3", "-I", str(self.home / ".claude/hooks/guard.py"), mode],
-                   stdin=json.dumps(event, ensure_ascii=False))
+                   stdin=json.dumps(event, ensure_ascii=False), env=env)
 
-    def decision(self, tool, tool_input):
-        result = self.guard("pre-tool", {"tool_name": tool, "tool_input": tool_input, "cwd": str(self.home)})
+    def decision(self, tool, tool_input, env=None):
+        result = self.guard("pre-tool", {"tool_name": tool, "tool_input": tool_input, "cwd": str(self.home)}, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         if not result.stdout.strip():
             return "allow", ""
@@ -143,15 +367,28 @@ class InstallTest(InstalledHomeCase):
         self.assertTrue(soul.startswith("海豚（Dolphin）是船长的大副"))
         self.assertIn("## 在 Orca 上", soul)
         for name in ["dolphin-dispatch", "dolphin-supervise", "dolphin-verify", "dolphin-decide",
-                     "dolphin-commitments", "dolphin-records", "dolphin-self-change"]:
+                     "dolphin-commitments", "dolphin-records", "dolphin-self-change", "dolphin-stow"]:
             self.assertTrue((self.home / "skills" / name / "SKILL.md").is_file(), name)
         settings = json.loads((self.home / ".claude/settings.json").read_text(encoding="utf-8"))
         command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         self.assertIn(str(self.home / ".claude/hooks/guard.py"), command)
-        for name in ["captain.md", "grants.md", "projects.md", "coding-principles.md"]:
+        for name in ["guard.py", "brief_check.py", "done_check.py", "stow_budget.py"]:
+            self.assertTrue((self.home / ".claude/hooks" / name).is_file(), name)
+        for name in ["captain.md", "grants.md", "projects.md", "coding-principles.md", "learnings.md"]:
             self.assertTrue((self.home / "data" / name).is_file(), name)
+        self.assertEqual((self.home / "data/startup-memory-budget").read_text(encoding="utf-8"), "7500\n")
         self.assertTrue((self.home / "data/briefs").is_dir())
         self.assertEqual((self.home / "AGENTS.md").read_text(encoding="utf-8"), "orca owned\n")
+        report = run(["python3", "-I", str(self.home / ".claude/hooks/stow_budget.py"), "report",
+                      "--data", str(self.home / "data")])
+        self.assertEqual(report.returncode, 0, report.stderr)
+        self.assertIn("budget_status=within-budget", report.stdout)
+
+    def test_check_reports_drift_in_installed_scripts(self):
+        (self.home / ".claude/hooks/done_check.py").write_text("print('ok')\n", encoding="utf-8")
+        result = self.install("--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("drift: .claude/hooks/done_check.py", result.stdout)
 
     def test_check_reports_sync_then_drift(self):
         self.assertEqual(self.install("--check").returncode, 0)
@@ -162,8 +399,10 @@ class InstallTest(InstalledHomeCase):
 
     def test_reinstall_never_overwrites_private_data(self):
         (self.home / "data/captain.md").write_text("船长的私人偏好\n", encoding="utf-8")
+        (self.home / "data/startup-memory-budget").write_text("9000\n", encoding="utf-8")
         self.assertEqual(self.install().returncode, 0)
         self.assertEqual((self.home / "data/captain.md").read_text(encoding="utf-8"), "船长的私人偏好\n")
+        self.assertEqual((self.home / "data/startup-memory-budget").read_text(encoding="utf-8"), "9000\n")
 
     def test_reinstall_removes_stale_dolphin_skill_only(self):
         (self.home / "skills/dolphin-old").mkdir()
@@ -245,6 +484,49 @@ class GuardTest(InstalledHomeCase):
         (self.home / "data/coding-principles.md").write_text(CODING_BLOCK, encoding="utf-8")
         decision, _ = self.decision("Bash", {"command": "orca orchestration worker-start --spec-file %s --item 12 --agent claude" % brief})
         self.assertEqual(decision, "allow")
+
+    def test_dispatch_enforces_definition_of_done(self):
+        brief = self.write_brief(GOOD_SHIP.replace(dod("direct-PR"), "Push it when done."))
+        decision, reason = self.decision("Bash", {"command": "orca orchestration worker-start --spec-file %s --item 12 --agent claude" % brief})
+        self.assertEqual(decision, "deny")
+        self.assertIn("Definition of done", reason)
+
+    def test_ship_item_closes_only_after_landing_is_verified(self):
+        gh = StubGh(self.tmp)
+        self.write_brief(GOOD_SHIP)
+        done = {"command": "orca bot item done 12 --note shipped"}
+        decision, reason = self.decision("Bash", done, env=gh.env())
+        self.assertEqual(decision, "deny")
+        self.assertIn("Landed:", reason)
+        self.write_brief(GOOD_SHIP + "\nLanded: https://github.com/example/site/pull/7\n")
+        gh.answer(pr(state="CLOSED"))
+        decision, reason = self.decision("Bash", done, env=gh.env())
+        self.assertEqual(decision, "deny")
+        self.assertIn("CLOSED", reason)
+        gh.answer(pr(state="MERGED"))
+        self.assertEqual(self.decision("Bash", done, env=gh.env())[0], "allow")
+
+    def test_ship_item_cannot_be_force_closed(self):
+        gh = StubGh(self.tmp)
+        gh.answer(pr(state="MERGED"))
+        self.write_brief(GOOD_SHIP + "\nLanded: https://github.com/example/site/pull/7\n")
+        command = {"command": "orca bot item done 12 --force --reason 'pr is open'"}
+        self.assertEqual(self.decision("Bash", command, env=gh.env())[0], "deny")
+
+    def test_non_ship_items_close_freely(self):
+        self.write_brief(GOOD_SHIP.replace("Item: #12", "Item: #13").replace("Kind: ship", "Kind: scout"), "13-look.md")
+        self.assertEqual(self.decision("Bash", {"command": "orca bot item done 13"})[0], "allow")
+        self.assertEqual(self.decision("Bash", {"command": "orca bot item done 99"})[0], "allow")
+
+    def test_installed_check_scripts_can_run_but_guard_files_stay_closed(self):
+        hooks = self.home / ".claude/hooks"
+        for command in ["python3 -I %s/stow_budget.py report --data %s/data" % (hooks, self.home),
+                        "python3 .claude/hooks/done_check.py landed https://github.com/example/site/pull/7"]:
+            self.assertEqual(self.decision("Bash", {"command": command})[0], "allow", command)
+        for command in ["python3 %s/guard.py stop" % hooks,
+                        "python3 .claude/hooks/done_check.py landed x > .claude/hooks/guard.py",
+                        "cp /tmp/x.py %s/done_check.py" % hooks]:
+            self.assertEqual(self.decision("Bash", {"command": command})[0], "deny", command)
 
     def test_retry_of_existing_task_is_allowed(self):
         command = "orca orchestration worker-start --task task_1 --retry-of dispatch_1 --agent claude"

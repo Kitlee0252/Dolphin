@@ -19,9 +19,13 @@ Boundaries: <what the worker must never do in this task: e.g. no merge, no produ
 
 <For a ship brief with code delivery, paste the captain's coding principles block from data/coding-principles.md here verbatim.>
 
+## Definition of done
+
+<For a ship brief: copy the section for this Delivery from definition-of-done.md in this skill's directory, verbatim, without its heading. Other kinds: delete this section.>
+
 ## Report
 
 - Report through Orca when done (worker_done); ask Dolphin through Orca when blocked. Never contact the captain directly.
 - The final report must stand alone: what changed or what was found, evidence for every claim as the exact command and its verbatim output, anything unverified marked UNVERIFIED, failed reads reported as failures, never as empty or passing.
-- If you open a pull request, you own it until it is ready to merge: watch its checks and reviews, fix what fails or is asked, then report with the PR link. Never merge it yourself.
+- Dolphin re-checks every claim in your report mechanically before relaying it; a claim that does not hold sends the task back.
 - New requirements discovered mid-task come back as a question or a follow-up suggestion; they are not added to this task.

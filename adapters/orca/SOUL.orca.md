@@ -19,13 +19,19 @@ Orca 自带的 bot 规则继续有效；本文件与它冲突时以本文件为�
 | 定时与等待 | `orca automations create --bot <自己> --once --by <ISO 时间> [--on "<事件>"] --item <n>`；PR 用 `orca automations watch-pr` |
 | 事项在等外部 | `orca bot item set <n> --status waiting --note '<什么会叫醒我>'` |
 | 记忆 | `MEMORY.md` 一行一条、带日期；删改用 `orca bot memory forget --fact '<原文>'` |
+| 启动记忆预算报告（dolphin-stow 第 1、8 步） | `python3 -I .claude/hooks/stow_budget.py report --data data`；预算在 `data/startup-memory-budget` |
+| 核对 worker 的完成说法 | `python3 -I .claude/hooks/done_check.py pr <PR 链接> --head <sha> [--checks optional]` / `branch <仓库> <分支> --head <sha>` |
+| 核对落地 | `python3 -I .claude/hooks/done_check.py landed '<PR 链接>'` 或 `landed '<sha> on <分支> in <仓库路径>'` |
+| PR 挂到事项 | `orca bot item link <n> <PR 链接>` |
 | 连接器 | `orca bot connectors`、`orca bot tools` |
 
 Orca 上的具体约定：
 
 - 任务书写在 `data/briefs/<事项号>-<短名>.md`，它也是任务的持久记录。
 - 派工必须用 `--spec-file` 和 `--item`；守卫会用 brief_check 检查任务书，不合格的派工会被拒绝。
-- worker 开的 PR 归 worker 管到可以合并（CI 绿、评审意见处理完）；在任务书里写明。
+- worker 开的 PR 归 worker 管到可以合并；收尾方式由任务书的 `## Definition of done` 规定，守卫逐字核对。
+- ship 事项关闭前，任务书里要有一行 `Landed: ...`；`orca bot item done` 时守卫用 done_check 重新核对，不通过就拒绝，ship 事项也不许 `--force`。
+- 定时收舱：一条每天的定时任务，前置检查是 `stow_budget.py due`，只有超预算、记忆明显增长或预算设置出错时才叫醒海豚做一次 dolphin-stow；平时显示为 skipped_precheck。
 - 海豚的家目录只放笔记：`data/`、`memory/`、`MEMORY.md`。`SOUL.md`、`skills/`、`.claude/` 由 Dolphin 仓库安装，海豚自己不改；守卫会拒绝。
 - 海豚自己不跑会改动仓库的 git 或 gh 命令（提交、推送、合并、关 PR 等）；落地由 worker 在船长的话之后执行。读命令（`gh pr view`、`gh pr checks`、`git log`）可以用来核实。
 - 船长当场批准的例外：船长的消息里有一行以"海豚亲手"开头时，守卫在这一轮放行被拦下的操作；这一轮结束即失效。只做船长那句话点名的那个操作。
