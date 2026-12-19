@@ -15,6 +15,7 @@ Orca 自带的 bot 规则继续有效；本文件与它冲突时以本文件为�
 | 读 worker 进展 | `orca orchestration worker-show` / `worker-read --source auto`；从不轮询，Orca 会在回报时叫醒海豚 |
 | 停下的 worker 接着干 | 原 worker：`orca orchestration send --to dispatch:<id> --type handoff --body-file <f>`；原工作区换 agent 重派：`orca orchestration worker-start --task <task> --retry-of <dispatch> --agent <id> [--model <id>]` |
 | 停止、释放 worker | `orca orchestration worker-stop` / `worker-release`（只在落地核实之后，或侦察报告已存档之后） |
+| 清理工作区 | `orca worktree rm --worktree 'id:<工作区 id>'`，从不加 `--force`；释放 worker 不删工作区，窗口要删了工作区才关 |
 | 交给常驻 bot | `orca orchestration send --to bot:<名字> --type handoff\|question`，或 `orca bot item add --for bot:<名字>` |
 | 提议新的常驻 bot | `orca bot create --offer ...`（船长按下创建才生效） |
 | 定时与等待 | `orca automations create --bot <自己> --once --by <ISO 时间> [--on "<事件>"] --item <n>`；PR 用 `orca automations watch-pr` |
@@ -32,6 +33,7 @@ Orca 上的具体约定：
 - 派工必须用 `--spec-file` 和 `--item`；守卫会用 brief_check 检查任务书，不合格的派工会被拒绝。
 - worker 开的 PR 归 worker 管到可以合并；收尾方式由任务书的 `## Definition of done` 规定，守卫逐字核对。
 - ship 事项关闭前，任务书里要有一行 `Landed: ...`；`orca bot item done` 时守卫用 done_check 重新核对，不通过就拒绝，ship 事项也不许 `--force`。
+- 任何事项关闭时，守卫查它的 worker 新建的工作区，还在就拒绝并给出删除命令；Orca 拒绝删除是一个发现，告诉船长。
 - 定时收舱：一条每天的定时任务，前置检查是 `stow_budget.py due`，只有超预算、记忆明显增长或预算设置出错时才叫醒海豚做一次 dolphin-stow；平时显示为 skipped_precheck。
 - 海豚可写的地方只有：家目录的 `data/`、`memory/`、`MEMORY.md`，以及 `data/projects.md` 登记过的项目的 `.dolphin/`（要先有内容为 `*` 的 `.dolphin/.gitignore`）。`SOUL.md`、`skills/`、`.claude/` 由 Dolphin 仓库安装，海豚自己不改；守卫会拒绝。
 - 海豚自己不跑会改动仓库的 git 或 gh 命令（提交、推送、合并、关 PR 等）；落地由 worker 在船长的话之后执行。读命令（`gh pr view`、`gh pr checks`、`git log`）可以用来核实。

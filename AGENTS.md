@@ -6,6 +6,7 @@ Read VISION.md first; every change must align with it, and its closing "aligns /
 ## Rules
 
 - VISION.md changes need the captain's explicit approval of that exact sentence.
+- Every change gets an explicit VISION check before it is committed, reported to the captain: the VISION lines it serves, any line it strains or could be read against, and the verdict. A conflict is never made silently: quote the exact VISION line, say how the change goes against it, and stop for the captain's decision.
 - Never put the captain's private data in this repo: no real preferences, grants, project registry, briefs, names, emails or secrets. Examples use invented or already public content. `/data/` is gitignored and the tests check it.
 - `core/` and `scripts/` stay platform-neutral: no platform commands there. Platform specifics live in `adapters/<platform>/`.
 - Captain-facing text (SOUL, skills, README) is Simplified Chinese; code, tests, commits and briefs are English.

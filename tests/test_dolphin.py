@@ -93,6 +93,65 @@ class StubGh:
         return env
 
 
+class StubOrca:
+    """A fake `orca` first on PATH answering the reads the guard makes about an item's workers.
+
+    Every item has no workers until with_worker() gives it one; any other call fails like a
+    broken runtime, so a guard that reads something unexpected cannot pass by accident.
+    """
+
+    def __init__(self, root):
+        self.bin = root / "orca-bin"
+        self.bin.mkdir()
+        script = self.bin / "orca"
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "answers = json.load(open(%r))\n"
+            "key = ' '.join(sys.argv[1:])\n"
+            "if key not in answers:\n"
+            "    print(json.dumps({'ok': False, 'error': {'code': 'runtime_unavailable'}}))\n"
+            "    sys.exit(1)\n"
+            "payload, code = answers[key]\n"
+            "print(json.dumps(payload))\n"
+            "sys.exit(code)\n" % str(self.bin / "answers.json"), encoding="utf-8")
+        script.chmod(0o755)
+        self.answers = {}
+        for item in ["12", "13", "99"]:
+            self.item(item, [])
+
+    def save(self):
+        (self.bin / "answers.json").write_text(json.dumps(self.answers), encoding="utf-8")
+
+    def item(self, item, dispatches):
+        links = [{"kind": "dispatch", "ref": ref} for ref in dispatches]
+        self.answers["bot item show %s --json" % item] = [{"ok": True, "result": {"item": {"links": links}}}, 0]
+        self.save()
+
+    def with_worker(self, item, dispatch, worktree, exists=True):
+        """The item gets a worker that created its own worktree, still there or already removed."""
+        effects = [{"kind": "worktree", "action": "created_child", "id": worktree},
+                   {"kind": "terminal", "action": "created", "id": "term_1"}]
+        self.answers["orchestration worker-show --dispatch %s --json --full" % dispatch] = [
+            {"ok": True, "result": {"worker": {"effects": effects}}}, 0]
+        self.worktree(worktree, exists)
+        shown = self.answers["bot item show %s --json" % item][0]["result"]["item"]["links"]
+        self.item(item, [link["ref"] for link in shown] + [dispatch])
+
+    def worktree(self, worktree, exists):
+        key = "worktree show --worktree id:%s --json" % worktree
+        if exists:
+            self.answers[key] = [{"ok": True, "result": {"worktree": {"id": worktree}}}, 0]
+        else:
+            self.answers[key] = [{"ok": False, "error": {"code": "selector_not_found"}}, 1]
+        self.save()
+
+    def env(self, base=None):
+        env = dict(base or os.environ)
+        env["PATH"] = "%s:%s" % (self.bin, env.get("PATH", ""))
+        return env
+
+
 def pr(state="OPEN", draft=False, head=SHA, checks=None):
     if checks is None:
         checks = [{"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]
@@ -527,30 +586,81 @@ class GuardTest(InstalledHomeCase):
 
     def test_ship_item_closes_only_after_landing_is_verified(self):
         gh = StubGh(self.tmp)
+        env = StubOrca(self.tmp).env(gh.env())
         self.write_brief(GOOD_SHIP)
         done = {"command": "orca bot item done 12 --note shipped"}
-        decision, reason = self.decision("Bash", done, env=gh.env())
+        decision, reason = self.decision("Bash", done, env=env)
         self.assertEqual(decision, "deny")
         self.assertIn("Landed:", reason)
         self.write_brief(GOOD_SHIP + "\nLanded: https://github.com/example/site/pull/7\n")
         gh.answer(pr(state="CLOSED"))
-        decision, reason = self.decision("Bash", done, env=gh.env())
+        decision, reason = self.decision("Bash", done, env=env)
         self.assertEqual(decision, "deny")
         self.assertIn("CLOSED", reason)
         gh.answer(pr(state="MERGED"))
-        self.assertEqual(self.decision("Bash", done, env=gh.env())[0], "allow")
+        self.assertEqual(self.decision("Bash", done, env=env)[0], "allow")
 
     def test_ship_item_cannot_be_force_closed(self):
         gh = StubGh(self.tmp)
         gh.answer(pr(state="MERGED"))
         self.write_brief(GOOD_SHIP + "\nLanded: https://github.com/example/site/pull/7\n")
         command = {"command": "orca bot item done 12 --force --reason 'pr is open'"}
-        self.assertEqual(self.decision("Bash", command, env=gh.env())[0], "deny")
+        self.assertEqual(self.decision("Bash", command, env=StubOrca(self.tmp).env(gh.env()))[0], "deny")
 
-    def test_non_ship_items_close_freely(self):
+    def test_non_ship_items_close_without_a_landing_check(self):
+        env = StubOrca(self.tmp).env()
         self.write_brief(GOOD_SHIP.replace("Item: #12", "Item: #13").replace("Kind: ship", "Kind: scout"), "13-look.md")
-        self.assertEqual(self.decision("Bash", {"command": "orca bot item done 13"})[0], "allow")
-        self.assertEqual(self.decision("Bash", {"command": "orca bot item done 99"})[0], "allow")
+        self.assertEqual(self.decision("Bash", {"command": "orca bot item done 13"}, env=env)[0], "allow")
+        self.assertEqual(self.decision("Bash", {"command": "orca bot item done 99"}, env=env)[0], "allow")
+
+    def test_item_closes_only_after_its_workers_worktrees_are_removed(self):
+        orca = StubOrca(self.tmp)
+        tree = "repo-1::/tmp/workspaces/example-site/mandarin"
+        orca.with_worker("13", "ctx_scout", tree)
+        done = {"command": "orca bot item done 13 --note reported"}
+        decision, reason = self.decision("Bash", done, env=orca.env())
+        self.assertEqual(decision, "deny")
+        self.assertIn("orca worktree rm --worktree 'id:%s'" % tree, reason)
+        self.assertNotIn("--force", reason.split("\n")[1])
+        orca.worktree(tree, exists=False)
+        self.assertEqual(self.decision("Bash", done, env=orca.env())[0], "allow")
+
+    def test_landed_ship_item_still_needs_its_worktree_removed(self):
+        gh = StubGh(self.tmp)
+        gh.answer(pr(state="MERGED"))
+        orca = StubOrca(self.tmp)
+        orca.with_worker("12", "ctx_ship", "repo-1::/tmp/workspaces/example-site/tuna")
+        self.write_brief(GOOD_SHIP + "\nLanded: https://github.com/example/site/pull/7\n")
+        decision, reason = self.decision("Bash", {"command": "orca bot item done 12"}, env=orca.env(gh.env()))
+        self.assertEqual(decision, "deny")
+        self.assertIn("tuna", reason)
+
+    def test_worktrees_the_worker_reused_are_not_its_to_remove(self):
+        orca = StubOrca(self.tmp)
+        orca.answers["orchestration worker-show --dispatch ctx_reuse --json --full"] = [
+            {"ok": True, "result": {"worker": {"effects": [
+                {"kind": "worktree", "action": "reused", "id": "repo-1::/tmp/workspaces/shared"}]}}}, 0]
+        orca.item("13", ["ctx_reuse"])
+        self.assertEqual(self.decision("Bash", {"command": "orca bot item done 13"}, env=orca.env())[0], "allow")
+
+    def test_unreadable_worker_records_keep_the_item_open(self):
+        orca = StubOrca(self.tmp)
+        orca.item("13", ["ctx_unknown"])
+        decision, reason = self.decision("Bash", {"command": "orca bot item done 13"}, env=orca.env())
+        self.assertEqual(decision, "deny")
+        self.assertIn("ctx_unknown", reason)
+
+    def test_captain_exception_closes_an_item_with_its_worktree_kept(self):
+        orca = StubOrca(self.tmp)
+        orca.with_worker("13", "ctx_scout", "repo-1::/tmp/workspaces/example-site/mandarin")
+        self.guard("prompt", {"prompt": "海豚亲手：关掉 13，工作区先留着"})
+        self.assertEqual(self.decision("Bash", {"command": "orca bot item done 13"}, env=orca.env())[0], "allow")
+
+    def test_worktree_removal_is_never_forced(self):
+        self.assertEqual(self.decision("Bash", {"command": "orca worktree rm --worktree 'id:r::/tmp/w'"})[0], "allow")
+        decision, reason = self.decision("Bash", {"command": "orca worktree rm --worktree 'id:r::/tmp/w' --force"})
+        self.assertEqual(decision, "deny")
+        self.assertIn("船长", reason)
 
     def test_installed_check_scripts_can_run_but_guard_files_stay_closed(self):
         hooks = self.home / ".claude/hooks"
