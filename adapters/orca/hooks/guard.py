@@ -20,6 +20,7 @@ they never enter the project's history.
 import json
 import re
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -228,23 +229,69 @@ def ship_briefs(item):
     return texts
 
 
+class OrcaReadError(Exception):
+    pass
+
+
+def orca_read(args):
+    """The result of one read-only orca call; a failed read raises, never reads as empty."""
+    try:
+        done = subprocess.run(["orca", *args], capture_output=True, text=True, timeout=60)
+        answer = json.loads(done.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        raise OrcaReadError("orca %s：%s" % (" ".join(args), error))
+    if not answer.get("ok"):
+        code = (answer.get("error") or {}).get("code", "unknown")
+        raise OrcaReadError("orca %s：%s" % (" ".join(args), code), code)
+    return answer["result"]
+
+
+def leftover_worktrees(item):
+    """The worktrees the item's workers created that Orca still has."""
+    links = orca_read(["bot", "item", "show", item, "--json"])["item"]["links"]
+    left = []
+    for link in links:
+        if link.get("kind") != "dispatch":
+            continue
+        worker = orca_read(["orchestration", "worker-show", "--dispatch", link["ref"], "--json", "--full"])["worker"]
+        for effect in worker.get("effects") or []:
+            if effect.get("kind") != "worktree" or effect.get("action") != "created_child":
+                continue
+            try:
+                orca_read(["worktree", "show", "--worktree", "id:" + effect["id"], "--json"])
+            except OrcaReadError as error:
+                if error.args[1:] == ("selector_not_found",):
+                    continue
+                raise
+            left.append(effect["id"])
+    return left
+
+
 def check_item_done(tokens):
     tail = tokens[tokens.index("done") + 1:]
     item = tail[0] if tail and not tail[0].startswith("-") else option(tail, "--id")
-    if item is None:
+    if item is None or TOKEN.exists():
         return None
-    briefs = ship_briefs(item.lstrip("#"))
-    if not briefs or TOKEN.exists():
-        return None
-    if "--force" in tail:
-        return "守卫：ship 事项不强制关闭。挂着未合并 PR 或活着的 worker 时关闭等于丢弃未落地的工作，这是关口动作，要船长对这一件事的话。"
-    claims = [m.group(1) for text in briefs for m in re.finditer(r"^Landed:[ \t]*(.+)$", text, re.MULTILINE)]
-    if not claims:
-        return ("守卫：ship 事项关闭前要先核实落地。在任务书末尾写一行 Landed: <PR 链接>，"
-                "或 Landed: <提交 sha> on <分支> in <仓库路径>；守卫会自己核对。")
-    problems = done_check.check_landed(claims[-1])[0]
-    if problems:
-        return "守卫：落地核实没通过，事项不关闭。\n- " + "\n- ".join(problems)
+    item = item.lstrip("#")
+    briefs = ship_briefs(item)
+    if briefs:
+        if "--force" in tail:
+            return "守卫：ship 事项不强制关闭。挂着未合并 PR 或活着的 worker 时关闭等于丢弃未落地的工作，这是关口动作，要船长对这一件事的话。"
+        claims = [m.group(1) for text in briefs for m in re.finditer(r"^Landed:[ \t]*(.+)$", text, re.MULTILINE)]
+        if not claims:
+            return ("守卫：ship 事项关闭前要先核实落地。在任务书末尾写一行 Landed: <PR 链接>，"
+                    "或 Landed: <提交 sha> on <分支> in <仓库路径>；守卫会自己核对。")
+        problems = done_check.check_landed(claims[-1])[0]
+        if problems:
+            return "守卫：落地核实没通过，事项不关闭。\n- " + "\n- ".join(problems)
+    try:
+        left = leftover_worktrees(item)
+    except OrcaReadError as error:
+        return "守卫：读不到事项 %s 的 worker 工作区（%s），按失败处理，事项不关闭。" % (item, error.args[0])
+    if left:
+        return ("守卫：事项关闭前，先删掉它的 worker 建的工作区（窗口随之关闭）：\n"
+                + "\n".join("orca worktree rm --worktree 'id:%s'" % tree for tree in left)
+                + "\n不加 --force。Orca 拒绝删除（有未提交或未跟踪的改动、进程还在）是一个发现：查明原因告诉船长，不强制。")
     return None
 
 
@@ -262,6 +309,8 @@ def check_bash(command, cwd):
             reason = check_dispatch(tokens, cwd)
             if reason:
                 return deny(reason)
+        if program == "orca" and tokens[1:3] == ["worktree", "rm"] and "--force" in tokens and not TOKEN.exists():
+            return deny("守卫：强制删除工作区会丢掉未提交的改动，这是丢弃未落地的工作，要船长对这一件事的话。")
         if program == "orca" and "automations" in tokens and "create" in tokens and "--once" in tokens:
             if option(tokens, "--item") is None:
                 return deny("守卫：一次性等待是一个约定，必须用 --item 挂到事项上，让它由记录关闭。")

@@ -58,6 +58,7 @@ orca automations create --name 'Dolphin stow' --bot <海豚的名字> --trigger 
 - 海豚不亲手跑会改动仓库或线上的命令（git 提交推送合并、gh 改动、包管理、部署）；读命令照常。
 - 派 worker 必须挂事项、用任务书文件，任务书要通过 `brief_check`；ship 代码任务书必须原样带上船长的编码原则，以及与交付方式对应的完成定义（`definition-of-done.md` 的那一节）。
 - ship 事项关闭（`orca bot item done`）前，任务书里的 `Landed:` 行要通过 `done_check landed`；ship 事项不许强制关闭。
+- 任何事项关闭前，它的 worker 新建的工作区都要已经删掉（`orca worktree rm`，窗口随之关闭）；读不到 worker 记录按失败处理。强制删除工作区（`--force`）要船长的话。
 - 海豚可以运行装在 `.claude/hooks/` 里的核对脚本（brief_check、done_check、stow_budget），但不能改它们或守卫的任何文件。
 - 一次性等待必须挂在事项上。
 - 船长当场的例外：船长消息里有一行以"海豚亲手"开头，这一轮放行；一轮结束即失效，守卫自己的文件始终不放行。
