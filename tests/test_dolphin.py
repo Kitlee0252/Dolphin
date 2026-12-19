@@ -600,8 +600,8 @@ class GuardTest(InstalledHomeCase):
 class ResumeAfterErrorTest(InstalledHomeCase):
     """A turn that ends on an API error is continued, paced, never dropped."""
 
-    def resume(self, error, cooldown="0", quota_wait="0"):
-        env = dict(os.environ, DOLPHIN_RESUME_COOLDOWN=cooldown, DOLPHIN_QUOTA_WAIT=quota_wait)
+    def resume(self, error, cooldown="0"):
+        env = dict(os.environ, DOLPHIN_RESUME_COOLDOWN=cooldown)
         event = {"hook_event_name": "StopFailure", "error": error,
                  "last_assistant_message": "API Error: Connection lost mid-response."}
         started = time.monotonic()
@@ -614,7 +614,7 @@ class ResumeAfterErrorTest(InstalledHomeCase):
         hook = settings["hooks"]["StopFailure"][0]["hooks"][0]
         self.assertIn(str(self.home / ".claude/hooks/resume_after_error.py"), hook["command"])
         self.assertTrue(hook["asyncRewake"])
-        self.assertGreater(hook["timeout"], 600 + 300)
+        self.assertGreater(hook["timeout"], 300)
 
     def test_lost_connection_or_server_error_wakes_dolphin_to_continue(self):
         for error in ["unknown", "server_error"]:
@@ -622,17 +622,13 @@ class ResumeAfterErrorTest(InstalledHomeCase):
             self.assertEqual(result.returncode, 2, error)
             self.assertIn("从断点继续", result.stderr)
 
-    def test_errors_a_person_must_fix_do_not_wake(self):
-        for error in ["authentication_failed", "billing_error", "invalid_request", "model_not_found"]:
-            result, _ = self.resume(error)
+    def test_quota_limit_and_errors_a_person_must_fix_do_not_wake(self):
+        # Orca itself continues a chat stopped on its usage limit, at the reset time.
+        for error in ["rate_limit", "authentication_failed", "billing_error", "invalid_request", "model_not_found"]:
+            result, elapsed = self.resume(error)
             self.assertEqual(result.returncode, 0, error)
             self.assertEqual(result.stderr, "")
-
-    def test_quota_limit_waits_before_waking(self):
-        result, elapsed = self.resume("rate_limit", quota_wait="2")
-        self.assertEqual(result.returncode, 2)
-        self.assertGreaterEqual(elapsed, 2)
-        self.assertIn("额度", result.stderr)
+            self.assertLess(elapsed, 1)
 
     def test_error_storm_is_paced_but_never_dropped(self):
         first, elapsed_first = self.resume("server_error", cooldown="2")

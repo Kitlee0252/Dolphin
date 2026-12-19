@@ -64,7 +64,7 @@ orca automations create --name 'Dolphin stow' --bot <海豚的名字> --trigger 
 
 守卫是兜底，不是全部：Bash 命令无法被穷举，判断仍然靠 SOUL 和技能。
 
-海豚自己的一轮因 API 错误中断时，`adapters/orca/hooks/resume_after_error.py`（Claude Code 的 StopFailure 钩子，照 FirstMate 的做法）会自动把它叫醒、从断点继续：断线和服务器错误立刻续；额度或限流用完先等 10 分钟再试，没恢复就继续等；登录、计费、请求错误这类要人处理的不续。连续出错时每 5 分钟最多叫醒一次，但从不丢掉。worker 停下的处理在 dolphin-supervise 技能里。
+中断后自动续上：Orca 自己会在额度恢复时续上额度用完的 chat（设置"额度用完后自动继续"，默认开），也会自动续额度用完的 worker、出错的 worker 续一次；但 chat 的一轮因断线或服务器错误失败时，Orca 等人来续。这一块由 `adapters/orca/hooks/resume_after_error.py`（Claude Code 的 StopFailure 钩子，照 FirstMate 的做法）补上：把海豚叫醒、从断点继续；连续出错时每 5 分钟最多叫醒一次，但从不丢掉；额度用完交给 Orca，登录、计费、请求错误这类要人处理的不续。Orca 上报的 worker 停下由 dolphin-supervise 技能处理。
 
 ## 改动海豚
 
