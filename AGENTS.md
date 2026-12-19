@@ -29,3 +29,13 @@ Read VISION.md first; every change must align with it, and its closing "aligns /
 
 - `tests/run.sh` must pass.
 - After a change that touches what gets installed: `adapters/orca/install.sh --home <scratch bot home>` then `--check`.
+
+## Workflow
+
+Every change reaches `main` through a pull request; nothing is committed or pushed to `main` directly.
+
+1. Branch from the latest `origin/main`, one branch per change, named for the change.
+2. TDD, then Verify (above); fix until it passes.
+3. Write the VISION check (see Rules).
+4. Push the branch and open a PR into `main`. The description holds: what and why, the VISION check, and each verify command with its output.
+5. Merge only on the captain's word for that PR, with squash; then delete the branch, update the local `main`, and reinstall into the bot home if installed files changed (`--check` must report in sync).
