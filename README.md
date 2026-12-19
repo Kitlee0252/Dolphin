@@ -20,7 +20,7 @@
 | `adapters/orca/` | Orca 适配层：原语对照、守卫钩子、安装脚本 | Orca 专用 |
 | `tests/` | 行为测试 | — |
 
-船长的私人资料（偏好、授权、项目登记、任务书、记录）从不进入这个仓库，只在平台上海豚自己的家里：Orca 上是 `~/.orca/bots/<海豚>/data/`。
+船长的私人资料从不进入任何仓库的版本历史：通用的偏好、授权、红线、项目登记和任务书在海豚自己的家里（Orca 上是 `~/.orca/bots/<海豚>/data/`）；只关于某个项目的资料在那个项目目录的 `.dolphin/` 里，由其中只有一行 `*` 的 `.gitignore` 挡在版本历史之外，海豚的家里只留索引。
 
 ## 安装到 Orca
 
@@ -54,7 +54,7 @@ orca automations create --name 'Dolphin stow' --bot <海豚的名字> --trigger 
 
 必须每次都发生的事不靠海豚记得，由 `adapters/orca/hooks/guard.py` 在海豚自己的会话里强制：
 
-- 海豚只能写自己家目录的 `data/`、`memory/`、`MEMORY.md`；项目文件、`SOUL.md`、`skills/`、`.claude/` 一律拒绝。
+- 海豚只能写自己家目录的 `data/`、`memory/`、`MEMORY.md`，以及已登记项目的 `.dolphin/`（先要有只含 `*` 的 `.dolphin/.gitignore`）；项目文件、`SOUL.md`、`skills/`、`.claude/` 一律拒绝。
 - 海豚不亲手跑会改动仓库或线上的命令（git 提交推送合并、gh 改动、包管理、部署）；读命令照常。
 - 派 worker 必须挂事项、用任务书文件，任务书要通过 `brief_check`；ship 代码任务书必须原样带上船长的编码原则，以及与交付方式对应的完成定义（`definition-of-done.md` 的那一节）。
 - ship 事项关闭（`orca bot item done`）前，任务书里的 `Landed:` 行要通过 `done_check landed`；ship 事项不许强制关闭。

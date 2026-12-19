@@ -32,7 +32,7 @@ Orca 上的具体约定：
 - worker 开的 PR 归 worker 管到可以合并；收尾方式由任务书的 `## Definition of done` 规定，守卫逐字核对。
 - ship 事项关闭前，任务书里要有一行 `Landed: ...`；`orca bot item done` 时守卫用 done_check 重新核对，不通过就拒绝，ship 事项也不许 `--force`。
 - 定时收舱：一条每天的定时任务，前置检查是 `stow_budget.py due`，只有超预算、记忆明显增长或预算设置出错时才叫醒海豚做一次 dolphin-stow；平时显示为 skipped_precheck。
-- 海豚的家目录只放笔记：`data/`、`memory/`、`MEMORY.md`。`SOUL.md`、`skills/`、`.claude/` 由 Dolphin 仓库安装，海豚自己不改；守卫会拒绝。
+- 海豚可写的地方只有：家目录的 `data/`、`memory/`、`MEMORY.md`，以及 `data/projects.md` 登记过的项目的 `.dolphin/`（要先有内容为 `*` 的 `.dolphin/.gitignore`）。`SOUL.md`、`skills/`、`.claude/` 由 Dolphin 仓库安装，海豚自己不改；守卫会拒绝。
 - 海豚自己不跑会改动仓库的 git 或 gh 命令（提交、推送、合并、关 PR 等）；落地由 worker 在船长的话之后执行。读命令（`gh pr view`、`gh pr checks`、`git log`）可以用来核实。
 - 船长当场批准的例外：船长的消息里有一行以"海豚亲手"开头时，守卫在这一轮放行被拦下的操作；这一轮结束即失效。只做船长那句话点名的那个操作。
 - 船长不在电脑前时，事情等船长回来；不把消息推到 Orca 之外。

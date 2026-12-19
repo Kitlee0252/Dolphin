@@ -36,6 +36,7 @@ description: 船长交来一件事、或已批的约定到点要开工时加载�
   - Boundaries：本任务碰不得的东西（合并、生产数据、对外发出、密钥、别的领域的资料、孩子的影像）。
 - ship 任务书且是代码交付时，把 `data/coding-principles.md` 的内容原样贴进 `## Dolphin spec`，不加解释。
 - ship 任务书：从本技能目录下的 `definition-of-done.md` 把与 Delivery 同名的那一节原样抄进 `## Definition of done`（不抄标题）；它规定 worker 怎样收尾、报告第一行和 `Head:` 行写什么。其他类别删掉这一节。守卫逐字核对。
+- 项目的 `.dolphin/` 不在 worker 的工作区里：先读它的 `README.md`，把这件事用得到的规则和事实写进任务书。
 - 任务书只写完成这件事需要的东西：worker 的上下文越精简越好。
 
 ## 5. 派工

@@ -439,6 +439,39 @@ class GuardTest(InstalledHomeCase):
         self.assertEqual(self.decision("Edit", {"file_path": str(self.home / "MEMORY.md")})[0], "allow")
         self.assertEqual(self.decision("Write", {"file_path": "memory/topic.md"})[0], "allow")
 
+    def register_project(self, ignore="*\n"):
+        project = self.tmp / "example-site"
+        (project / "src").mkdir(parents=True)
+        if ignore is not None:
+            write_file(project / ".dolphin/.gitignore", ignore)
+        registry = self.home / "data/projects.md"
+        registry.write_text(registry.read_text(encoding="utf-8")
+                            + "- example-site | %s（github.com/example/site） | direct-PR | Example\n" % project,
+                            encoding="utf-8")
+        return project
+
+    def test_registered_project_notes_are_writable(self):
+        project = self.register_project()
+        self.assertEqual(self.decision("Write", {"file_path": str(project / ".dolphin/learnings.md")})[0], "allow")
+        self.assertEqual(self.decision("Edit", {"file_path": str(project / ".dolphin/reports/x/report.md")})[0], "allow")
+        for target in ["src/app.ts", ".dolphin/../src/app.ts", ".gitignore"]:
+            self.assertEqual(self.decision("Write", {"file_path": str(project / target)})[0], "deny", target)
+
+    def test_project_notes_need_their_own_ignore_everything_file(self):
+        project = self.register_project(ignore=None)
+        decision, reason = self.decision("Write", {"file_path": str(project / ".dolphin/learnings.md")})
+        self.assertEqual(decision, "deny")
+        self.assertIn(".dolphin/.gitignore", reason)
+        target = str(project / ".dolphin/.gitignore")
+        self.assertEqual(self.decision("Write", {"file_path": target, "content": "*\n"})[0], "allow")
+        self.assertEqual(self.decision("Write", {"file_path": target, "content": "notes.md\n"})[0], "deny")
+        self.assertEqual(self.decision("Edit", {"file_path": target, "old_string": "*", "new_string": "x"})[0], "deny")
+
+    def test_unregistered_notes_folders_are_denied(self):
+        stray = self.tmp / "stray"
+        write_file(stray / ".dolphin/.gitignore", "*\n")
+        self.assertEqual(self.decision("Write", {"file_path": str(stray / ".dolphin/notes.md")})[0], "deny")
+
     def test_project_edits_are_denied(self):
         decision, reason = self.decision("Edit", {"file_path": "/tmp/some-project/src/app.ts"})
         self.assertEqual(decision, "deny")

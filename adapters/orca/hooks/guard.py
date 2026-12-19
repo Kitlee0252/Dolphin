@@ -12,6 +12,10 @@ EXCEPTION_MARKER; any other prompt (worker mail, automation wake) disarms it.
 
 The read-only check scripts installed beside this file (RUNNABLE) may be run;
 every other command that names the guard's own files is denied.
+
+Project notes live in <project>/.dolphin/ for each project in data/projects.md.
+They are writable only while .dolphin/.gitignore ignores everything ("*"), so
+they never enter the project's history.
 """
 import json
 import re
@@ -26,6 +30,9 @@ EXCEPTION_MARKER = "海豚亲手"
 WRITABLE = [HOME / "data", HOME / "memory", HOME / "MEMORY.md"]
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 DOD_FILE = HOME / "skills" / "dolphin-dispatch" / "definition-of-done.md"
+NOTES_DIR = ".dolphin"
+IGNORE_ALL = "*\n"
+PROJECT_LINE = re.compile(r"^-[^|]+\|\s*(/[^\s|（(]+)", re.MULTILINE)
 RUNNABLE = {"brief_check.py", "done_check.py", "stow_budget.py"}
 PYTHONS = {"python3", "python"}
 
@@ -104,6 +111,31 @@ def writable(path):
     return any(path == root or inside(path, root) for root in WRITABLE)
 
 
+def project_roots():
+    """The project folders registered in data/projects.md."""
+    registry = HOME / "data" / "projects.md"
+    if not registry.is_file():
+        return []
+    return [Path(raw).resolve() for raw in PROJECT_LINE.findall(registry.read_text(encoding="utf-8"))]
+
+
+def check_project_notes(path, tool_input):
+    """None when path is not in a registered project's notes folder, else a decision."""
+    for root in project_roots():
+        notes = root / NOTES_DIR
+        if not inside(path, notes):
+            continue
+        ignore = notes / ".gitignore"
+        if path == ignore:
+            if "content" in tool_input and tool_input["content"] == IGNORE_ALL:
+                return 0
+            return deny("守卫：%s 只能用 Write 写成一行 *，让整个 .dolphin/ 永远不进项目的版本历史。" % ignore)
+        if ignore.is_file() and ignore.read_text(encoding="utf-8").splitlines()[:1] == ["*"]:
+            return 0
+        return deny("守卫：先用 Write 写 %s，内容只有一行 *，再写项目资料；项目资料从不进入项目的版本历史。" % ignore)
+    return None
+
+
 def check_edit(tool_input, cwd):
     raw = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
     if not raw:
@@ -114,10 +146,13 @@ def check_edit(tool_input, cwd):
     path = path.resolve()
     if writable(path):
         return 0
+    notes = check_project_notes(path, tool_input)
+    if notes is not None:
+        return notes
     if TOKEN.exists() and not inside(path, HOME / ".claude"):
         return 0
     return deny(
-        "守卫：海豚只指挥不执行，只能写自己家目录的 data/、memory/ 和 MEMORY.md。"
+        "守卫：海豚只指挥不执行，只能写自己家目录的 data/、memory/、MEMORY.md 和已登记项目的 .dolphin/。"
         "%s 不在其中：项目改动派 worker 去做；SOUL.md、skills/ 和 .claude/ 改动走 dolphin-self-change。" % path
     )
 
