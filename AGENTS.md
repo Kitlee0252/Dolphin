@@ -1,0 +1,30 @@
+# Working on the Dolphin repo
+
+This repo is Dolphin itself: its rules, procedures and guard, installed into a platform by an adapter.
+Read VISION.md first; every change must align with it, and its closing "aligns / should be resisted" pair is the acceptance test.
+
+## Rules
+
+- VISION.md changes need the captain's explicit approval of that exact sentence.
+- Never put the captain's private data in this repo: no real preferences, grants, project registry, briefs, names, emails or secrets. Examples use invented or already public content. `/data/` is gitignored and the tests check it.
+- `core/` and `scripts/` stay platform-neutral: no platform commands there. Platform specifics live in `adapters/<platform>/`.
+- Captain-facing text (SOUL, skills, README) is Simplified Chinese; code, tests, commits and briefs are English.
+- Anything that must always happen is enforced by the guard and covered by a behavior test, not left to an agent remembering a rule.
+- Keep SOUL and skills short: every installed line costs context on every turn. Add a rule only where its absence would make Dolphin act wrongly.
+- No agent co-author trailers on commits.
+
+## Coding principles
+
+- TDD: write failing tests first, then code.
+- YAGNI: build only what is asked.
+- KISS: simplest direct code; plain if-else over patterns.
+- Naming is design: if no precise name fits, the thing should not exist.
+- Fail fast: raise errors immediately; no silent failures.
+- Test behavior, not implementation: public entry points, observable output, normal/edge/error cases.
+- Prove with command output: every claim cites the command and its result.
+- High cohesion, low coupling; one function, one job.
+
+## Verify
+
+- `tests/run.sh` must pass.
+- After a change that touches what gets installed: `adapters/orca/install.sh --home <scratch bot home>` then `--check`.

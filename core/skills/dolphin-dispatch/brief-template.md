@@ -1,0 +1,27 @@
+# <Short task title>
+
+Item: #<n>
+
+## Captain's intent
+
+<The captain's own words for this task, quoted verbatim with the date. Never paraphrase, never widen. Later captain words are appended here with their dates.>
+
+## Dolphin spec
+
+Kind: <ship | scout | ops>
+Project: <project or domain, from data/projects.md>
+Goal: <what must be true when this is done, in one or two sentences>
+Deliverable: <ship: the change and its PR or landed commit; scout: a self-contained report; ops: the draft or result named here>
+Done means: <the observable check that proves the deliverable, with the command or page that shows it>
+Delivery: <no-mistakes | direct-PR | local-only | report-only | draft-only | send-allowed>
+Autonomy: <what the worker decides alone; what must come back to Dolphin as a question>
+Boundaries: <what the worker must never do in this task: e.g. no merge, no production data, no outward send, no secrets printed>
+
+<For a ship brief with code delivery, paste the captain's coding principles block from data/coding-principles.md here verbatim.>
+
+## Report
+
+- Report through Orca when done (worker_done); ask Dolphin through Orca when blocked. Never contact the captain directly.
+- The final report must stand alone: what changed or what was found, evidence for every claim as the exact command and its verbatim output, anything unverified marked UNVERIFIED, failed reads reported as failures, never as empty or passing.
+- If you open a pull request, you own it until it is ready to merge: watch its checks and reviews, fix what fails or is asked, then report with the PR link. Never merge it yourself.
+- New requirements discovered mid-task come back as a question or a follow-up suggestion; they are not added to this task.
