@@ -16,7 +16,9 @@ INSTALL = REPO / "adapters" / "orca" / "install.sh"
 BRIEF_CHECK = REPO / "scripts" / "brief_check.py"
 DONE_CHECK = REPO / "scripts" / "done_check.py"
 STOW_BUDGET = REPO / "scripts" / "stow_budget.py"
+WORKER_WATCH = REPO / "adapters" / "orca" / "hooks" / "worker_watch.py"
 DOD_FILE = REPO / "core" / "skills" / "dolphin-dispatch" / "definition-of-done.md"
+PID_KILL_RULE = "Stop only processes you started, by PID; never run pkill or killall."
 
 CODING_BLOCK = "Coding principles:\n- TDD: write failing tests first, then code.\n"
 
@@ -45,6 +47,8 @@ Done means: The e2e test for checkout passes on the PR head.
 Delivery: direct-PR
 Autonomy: Choose the fix; ask before touching payment provider settings.
 Boundaries: No merge, no production data, no real payments.
+
+Stop only processes you started, by PID; never run pkill or killall.
 
 Coding principles:
 - TDD: write failing tests first, then code.
@@ -249,6 +253,24 @@ class BriefCheckTest(unittest.TestCase):
         text = GOOD_SHIP.replace("Kind: ship", "Kind: scout").replace("Delivery: direct-PR", "Delivery: report-only")
         text = text.replace("## Definition of done\n\n" + dod("direct-PR") + "\n\n", "")
         self.assertEqual(brief_check(text, "--dod-file", str(DOD_FILE)).returncode, 0)
+
+    def test_brief_template_carries_pid_kill_rule_verbatim(self):
+        template = (REPO / "core/skills/dolphin-dispatch/brief-template.md").read_text(encoding="utf-8")
+        self.assertIn(PID_KILL_RULE, template)
+
+    def test_any_kind_brief_must_carry_pid_kill_rule_verbatim(self):
+        without_rule = GOOD_SHIP.replace(PID_KILL_RULE, "").replace("  ", " ")
+        self.assertNotIn(PID_KILL_RULE, without_rule)
+        for kind, delivery in [("ship", "direct-PR"), ("scout", "report-only"), ("ops", "draft-only")]:
+            base = without_rule.replace("Kind: ship", "Kind: %s" % kind).replace("Delivery: direct-PR", "Delivery: %s" % delivery)
+            if kind != "ship":
+                base = base.replace("## Definition of done\n\n" + dod("direct-PR") + "\n\n", "")
+            result = brief_check(base)
+            self.assertEqual(result.returncode, 1, kind)
+            self.assertIn(PID_KILL_RULE, result.stdout, kind)
+            with_rule = base.replace("Boundaries: ", "Boundaries: %s " % PID_KILL_RULE)
+            result = brief_check(with_rule)
+            self.assertEqual(result.returncode, 0, "%s: %s" % (kind, result.stdout))
 
 
 class DoneCheckTest(unittest.TestCase):
@@ -755,6 +777,293 @@ class ResumeAfterErrorTest(InstalledHomeCase):
     def test_guard_keeps_the_resume_hook_closed(self):
         command = "cp /tmp/x.py %s" % (self.home / ".claude/hooks/resume_after_error.py")
         self.assertEqual(self.decision("Bash", {"command": command})[0], "deny")
+
+
+class WatchOrca:
+    """A fake `orca` on PATH answering worker-list, worker-show, and inbox."""
+
+    def __init__(self, root):
+        self.bin = root / "watch-orca-bin"
+        self.bin.mkdir()
+        script = self.bin / "orca"
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "cfg = json.load(open(%r))\n"
+            "args = sys.argv[1:]\n"
+            "if cfg.get('fail'):\n"
+            "    mode = cfg['fail']\n"
+            "    if mode == 'bad_json':\n"
+            "        print('not json')\n"
+            "        sys.exit(0)\n"
+            "    if mode == 'not_ok':\n"
+            "        print(json.dumps({'ok': False, 'error': {'code': 'runtime_unavailable'}}))\n"
+            "        sys.exit(0)\n"
+            "    if mode == 'bad_shape':\n"
+            "        print(json.dumps({'ok': True, 'result': {}}))\n"
+            "        sys.exit(0)\n"
+            "    sys.stderr.write('daemon down\\n')\n"
+            "    sys.exit(1)\n"
+            "if args[:2] == ['orchestration', 'worker-list']:\n"
+            "    cursor = args[args.index('--cursor') + 1] if '--cursor' in args else ''\n"
+            "    pages = cfg.get('pages') or {}\n"
+            "    if cursor in pages:\n"
+            "        print(json.dumps(pages[cursor]))\n"
+            "    else:\n"
+            "        print(json.dumps({'ok': True, 'result': {'workers': cfg.get('workers', []), "
+            "'page': {'hasMore': False, 'nextCursor': None}, 'scope': {'source': cfg.get('scope', 'all')}}}))\n"
+            "    sys.exit(0)\n"
+            "if args[:2] == ['orchestration', 'inbox']:\n"
+            "    print(json.dumps({'ok': True, 'result': {'count': len(cfg.get('messages', [])), 'messages': cfg.get('messages', [])}}))\n"
+            "    sys.exit(0)\n"
+            "if args[:2] == ['orchestration', 'worker-show']:\n"
+            "    dispatch = args[args.index('--dispatch') + 1]\n"
+            "    shows = cfg.get('shows', {})\n"
+            "    if dispatch not in shows:\n"
+            "        print(json.dumps({'ok': False, 'error': {'code': 'not_found'}}))\n"
+            "        sys.exit(1)\n"
+            "    print(json.dumps({'ok': True, 'result': shows[dispatch]}))\n"
+            "    sys.exit(0)\n"
+            "sys.stderr.write('unexpected command: ' + ' '.join(args) + '\\n')\n"
+            "sys.exit(2)\n" % str(self.bin / "cfg.json"), encoding="utf-8")
+        script.chmod(0o755)
+        self.cfg = {"workers": [], "messages": [], "shows": {}, "scope": "all"}
+        self.save()
+
+    def save(self):
+        (self.bin / "cfg.json").write_text(json.dumps(self.cfg), encoding="utf-8")
+
+    def worker(self, dispatch_id, *, task_id="task_1", run_id="run_1", worker_state="ready",
+               dispatch_status="dispatched", terminal_state="active", outcome="in_progress",
+               liveness="live", resource_state="owned", attention=None, updated_at=None,
+               last_observed_at=None, last_error=None, completed_at=None, detail="input_accepted"):
+        proj = {
+            "dispatchId": dispatch_id,
+            "taskId": task_id,
+            "runId": run_id,
+            "stage": {"worker": worker_state, "dispatch": dispatch_status, "detail": detail, "activity": "unknown"},
+            "outcome": outcome,
+            "liveness": {"verdict": liveness, "source": "execution_host"},
+            "evidence": {"durable": True, "liveStatus": "fresh" if liveness == "live" else "unavailable",
+                         "lastObservedAt": last_observed_at},
+            "resource": {"state": resource_state, "terminalState": terminal_state},
+            "attention": {"categories": attention or [], "requiresAction": bool(attention)},
+        }
+        row = {
+            "dispatchId": dispatch_id,
+            "taskId": task_id,
+            "runId": run_id,
+            "workerState": worker_state,
+            "dispatchStatus": dispatch_status,
+            "terminalState": terminal_state,
+            "projection": proj,
+        }
+        self.cfg["workers"].append(row)
+        self.cfg["shows"][dispatch_id] = {
+            "dispatch": {"id": dispatch_id, "taskId": task_id, "runId": run_id,
+                         "status": dispatch_status, "completedAt": completed_at, "lastFailure": last_error},
+            "worker": {"dispatchId": dispatch_id, "state": worker_state, "stage": detail,
+                       "updatedAt": updated_at, "lastError": last_error},
+            "projection": proj,
+            "observation": {"status": "live" if liveness == "live" else "missing"},
+        }
+        self.save()
+
+    def message(self, msg_id, msg_type, *, from_handle="structworker_1", to_handle="run:run_1",
+                created_at=None, delivered_at=None, read=0, thread_id=None, payload=None):
+        self.cfg["messages"].append({
+            "id": msg_id,
+            "type": msg_type,
+            "from_handle": from_handle,
+            "to_handle": to_handle,
+            "created_at": created_at,
+            "delivered_at": delivered_at or created_at,
+            "read": read,
+            "thread_id": thread_id,
+            "payload": json.dumps(payload or {}),
+        })
+        self.save()
+
+    def env(self, extra=None):
+        env = dict(os.environ)
+        env["PATH"] = "%s:%s" % (self.bin, env.get("PATH", ""))
+        if extra:
+            env.update(extra)
+        return env
+
+
+def iso_ago(seconds, now=None):
+    base = time.time() if now is None else now
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(base - seconds))
+
+
+class WorkerWatchTest(InstalledHomeCase):
+    """Read-only watch wakes Dolphin on silent worker stops, unread escalations, or CLI failures."""
+
+    def setUp(self):
+        super().setUp()
+        self.orca = WatchOrca(self.tmp)
+        self.state = self.tmp / "worker-watch.json"
+
+    def watch(self, mode, *extra, env=None):
+        script = self.home / ".claude/hooks/worker_watch.py"
+        args = ["python3", "-I", str(script), mode]
+        if mode == "due":
+            args += ["--state", str(self.state)]
+        args += list(extra)
+        return run(args, env=env or self.orca.env())
+
+    def test_installed_and_runnable_but_protected_by_guard(self):
+        self.assertTrue((self.home / ".claude/hooks/worker_watch.py").is_file())
+        self.assertEqual(self.install("--check").returncode, 0)
+        self.assertEqual(self.decision("Bash", {"command": "python3 -I .claude/hooks/worker_watch.py report"})[0], "allow")
+        self.assertEqual(self.decision("Bash", {"command": "cp /tmp/x.py %s" % (self.home / ".claude/hooks/worker_watch.py")})[0], "deny")
+        (self.home / ".claude/hooks/worker_watch.py").write_text("# drift\n", encoding="utf-8")
+        result = self.install("--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("drift: .claude/hooks/worker_watch.py", result.stdout)
+
+    def test_live_worker_is_not_due(self):
+        self.orca.worker("ctx_live", liveness="live", updated_at=iso_ago(1200))
+        result = self.watch("due")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        report = self.watch("report")
+        self.assertEqual(report.returncode, 0, report.stderr)
+
+    def test_settled_workers_are_not_due(self):
+        self.orca.worker("ctx_ok", worker_state="succeeded", dispatch_status="completed",
+                         terminal_state="released", outcome="succeeded", liveness="exited", resource_state="released",
+                         updated_at=iso_ago(1200))
+        self.orca.worker("ctx_stop", worker_state="stopped", dispatch_status="failed",
+                         terminal_state="released", outcome="stopped", liveness="exited", resource_state="released",
+                         updated_at=iso_ago(1200))
+        self.orca.worker("ctx_fail_rel", worker_state="failed", dispatch_status="failed",
+                         terminal_state="released", outcome="failed", liveness="exited", resource_state="released",
+                         updated_at=iso_ago(1200))
+        self.orca.message("msg_settled", "escalation", created_at=iso_ago(1200), read=0,
+                          payload={"dispatchId": "ctx_ok", "failureKind": "hostFault"})
+        self.assertEqual(self.watch("due").returncode, 1)
+
+    def test_exited_worker_without_report_is_due_after_5_minutes(self):
+        self.orca.worker("ctx_dead", worker_state="ready", dispatch_status="dispatched",
+                         terminal_state="active", outcome="in_progress", liveness="exited",
+                         attention=["interruption"], updated_at=iso_ago(120), detail="process_exited")
+        self.assertEqual(self.watch("due").returncode, 1)
+        self.orca.cfg["shows"]["ctx_dead"]["worker"]["updatedAt"] = iso_ago(600)
+        self.orca.save()
+        result = self.watch("due")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ctx_dead", result.stdout)
+        report = self.watch("report")
+        self.assertEqual(report.returncode, 0, report.stderr)
+        self.assertIn("ctx_dead", report.stdout)
+
+    def test_unread_escalation_is_due_after_5_minutes_for_unsettled_dispatch(self):
+        self.orca.worker("ctx_live_esc", liveness="live", updated_at=iso_ago(10))
+        self.orca.message("msg_fresh", "escalation", created_at=iso_ago(120), read=0,
+                          payload={"dispatchId": "ctx_live_esc", "failureKind": "hostFault"})
+        self.assertEqual(self.watch("due").returncode, 1)
+        self.orca.cfg["messages"][0]["created_at"] = iso_ago(600)
+        self.orca.cfg["messages"][0]["delivered_at"] = iso_ago(600)
+        self.orca.save()
+        result = self.watch("due")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("msg_fresh", result.stdout)
+        self.assertIn("ctx_live_esc", result.stdout)
+        self.orca.cfg["messages"][0]["read"] = 1
+        self.orca.save()
+        self.assertEqual(self.watch("due").returncode, 1)
+
+    def test_worker_waiting_for_answer_is_not_due_until_answered(self):
+        self.orca.worker("ctx_wait", worker_state="ready", dispatch_status="dispatched",
+                         liveness="exited", updated_at=iso_ago(1200))
+        self.orca.message("msg_q1", "question", from_handle="dispatch:ctx_wait",
+                          to_handle="run:run_1", created_at=iso_ago(1200), read=1,
+                          thread_id="msg_q1", payload={"dispatchId": "ctx_wait"})
+        self.assertEqual(self.watch("due").returncode, 1)
+        self.orca.message("msg_a1", "status", from_handle="run:run_1",
+                          to_handle="dispatch:ctx_wait", created_at=iso_ago(900), read=1,
+                          thread_id="msg_q1", payload={})
+        result = self.watch("due")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ctx_wait", result.stdout)
+
+    def test_usage_limit_wait_suppresses_before_reset_and_wakes_after(self):
+        self.orca.worker("ctx_limit", worker_state="ready", dispatch_status="dispatched",
+                         liveness="exited", updated_at=iso_ago(1200))
+        future = iso_ago(-600)
+        self.orca.message("msg_lim", "escalation", created_at=iso_ago(1200), read=0,
+                          payload={"dispatchId": "ctx_limit", "failureKind": "usageLimitReached",
+                                   "orcaContinues": True, "continuesAt": future, "resetsAt": future})
+        self.assertEqual(self.watch("due").returncode, 1)
+        past = iso_ago(600)
+        self.orca.cfg["messages"][0]["payload"] = json.dumps({
+            "dispatchId": "ctx_limit", "failureKind": "usageLimitReached",
+            "orcaContinues": True, "continuesAt": past, "resetsAt": past})
+        self.orca.save()
+        result = self.watch("due")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ctx_limit", result.stdout)
+
+    def test_usage_limit_still_suppresses_during_grace_after_reset(self):
+        self.orca.worker("ctx_grace", worker_state="ready", dispatch_status="dispatched",
+                         liveness="exited", updated_at=iso_ago(1200))
+        just_passed = iso_ago(60)
+        self.orca.message("msg_lim2", "escalation", created_at=iso_ago(1200), read=0,
+                          payload={"dispatchId": "ctx_grace", "failureKind": "usageLimitReached",
+                                   "resetsAt": just_passed})
+        self.assertEqual(self.watch("due").returncode, 1)
+
+    def test_hourly_repeat_limit_and_new_stop_within_hour(self):
+        self.orca.worker("ctx_a", liveness="exited", updated_at=iso_ago(1200))
+        first = self.watch("due")
+        self.assertEqual(first.returncode, 0)
+        self.assertIn("ctx_a", first.stdout)
+        # Same stop within the hour does not wake again.
+        self.assertEqual(self.watch("due").returncode, 1)
+        # A different stop within that same hour still wakes.
+        self.orca.worker("ctx_b", liveness="exited", updated_at=iso_ago(1200))
+        second = self.watch("due")
+        self.assertEqual(second.returncode, 0)
+        self.assertIn("ctx_b", second.stdout)
+        self.assertNotIn("ctx_a", second.stdout)
+        # After an hour, ctx_a wakes again if still unresolved.
+        saved = json.loads(self.state.read_text(encoding="utf-8"))
+        saved["last_woken"]["exited:ctx_a"] = time.time() - 3700
+        self.state.write_text(json.dumps(saved), encoding="utf-8")
+        third = self.watch("due")
+        self.assertEqual(third.returncode, 0)
+        self.assertIn("ctx_a", third.stdout)
+
+    def test_cli_failure_and_unexpected_output_wake_loudly(self):
+        for mode in ["exit1", "bad_json", "not_ok", "bad_shape"]:
+            self.orca.cfg["fail"] = mode
+            self.orca.save()
+            due = self.watch("due")
+            self.assertEqual(due.returncode, 0, mode)
+            self.assertIn("worker watch due:", due.stdout, mode)
+            report = self.watch("report")
+            self.assertEqual(report.returncode, 2, mode)
+        self.orca.cfg["fail"] = None
+        self.orca.cfg["scope"] = "bound"
+        self.orca.save()
+        due = self.watch("due")
+        self.assertEqual(due.returncode, 0)
+        self.assertIn("bound", due.stdout)
+
+    def test_worker_list_pagination_is_followed(self):
+        self.orca.worker("ctx_p2", liveness="exited", updated_at=iso_ago(1200))
+        page2_worker = self.orca.cfg["workers"].pop()
+        self.orca.cfg["pages"] = {
+            "": {"ok": True, "result": {"workers": [], "page": {"hasMore": True, "nextCursor": "c2"},
+                                        "scope": {"source": "all"}}},
+            "c2": {"ok": True, "result": {"workers": [page2_worker], "page": {"hasMore": False, "nextCursor": None},
+                                          "scope": {"source": "all"}}},
+        }
+        self.orca.save()
+        result = self.watch("due")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("ctx_p2", result.stdout)
 
 
 class RepoHygieneTest(unittest.TestCase):

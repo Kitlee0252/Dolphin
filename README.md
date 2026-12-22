@@ -50,6 +50,16 @@ orca automations create --name 'Dolphin stow' --bot <海豚的名字> --trigger 
   --prompt '定时检查报告 stow due：按 dolphin-stow 做一次完整整理，回执写在新建的整理事项上。'
 ```
 
+再建一条每 10 分钟的 worker 看守定时任务（不用模型，只在 worker 静默停下、升级消息未读或检查本身失败时叫醒海豚）：
+
+```sh
+H=~/.orca/bots/bot
+orca automations create --name 'Dolphin worker watch' --bot <海豚的名字> --trigger '*/10 * * * *' \
+  --runs-in new --agent claude --results-to none \
+  --precheck "python3 -I $H/.claude/hooks/worker_watch.py due" \
+  --prompt '定时检查报告 worker watch due：运行 python3 -I .claude/hooks/worker_watch.py report 看清详情，再按 dolphin-supervise 处理。'
+```
+
 ## 机制强制的部分
 
 必须每次都发生的事不靠海豚记得，由 `adapters/orca/hooks/guard.py` 在海豚自己的会话里强制：
@@ -59,7 +69,7 @@ orca automations create --name 'Dolphin stow' --bot <海豚的名字> --trigger 
 - 派 worker 必须挂事项、用任务书文件，任务书要通过 `brief_check`；ship 代码任务书必须原样带上船长的编码原则，以及与交付方式对应的完成定义（`definition-of-done.md` 的那一节）。
 - ship 事项关闭（`orca bot item done`）前，任务书里的 `Landed:` 行要通过 `done_check landed`；ship 事项不许强制关闭。
 - 任何事项关闭前，它的 worker 新建的工作区都要已经删掉（`orca worktree rm`，窗口随之关闭）；读不到 worker 记录按失败处理。强制删除工作区（`--force`）要船长的话。
-- 海豚可以运行装在 `.claude/hooks/` 里的核对脚本（brief_check、done_check、stow_budget），但不能改它们或守卫的任何文件。
+- 海豚可以运行装在 `.claude/hooks/` 里的核对脚本（brief_check、done_check、stow_budget、worker_watch），但不能改它们或守卫的任何文件。
 - 一次性等待必须挂在事项上。
 - 船长当场的例外：船长消息里有一行以"海豚亲手"开头，这一轮放行；一轮结束即失效，守卫自己的文件始终不放行。
 
