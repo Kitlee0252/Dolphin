@@ -50,14 +50,14 @@ orca automations create --name 'Dolphin stow' --bot <海豚的名字> --trigger 
   --prompt '定时检查报告 stow due：按 dolphin-stow 做一次完整整理，回执写在新建的整理事项上。'
 ```
 
-再建一条每 10 分钟的 worker 看守定时任务（不用模型，只在 worker 静默停下、升级消息未读或检查本身失败时叫醒海豚）：
+再建一条每 10 分钟的 worker 看守定时任务（不用模型，在协调 worker 的对话里建；只在 worker 静默停下、消息未读或检查本身失败时叫醒海豚）：
 
 ```sh
 H=~/.orca/bots/bot
 orca automations create --name 'Dolphin worker watch' --bot <海豚的名字> --trigger '*/10 * * * *' \
-  --runs-in new --agent claude --results-to none \
+  --runs-in chat --results-to chat \
   --precheck "python3 -I $H/.claude/hooks/worker_watch.py due" \
-  --prompt '定时检查报告 worker watch due：运行 python3 -I .claude/hooks/worker_watch.py report 看清详情，再按 dolphin-supervise 处理。'
+  --prompt '定时检查报告 worker watch due：运行 python3 -I .claude/hooks/worker_watch.py report 看清详情，再按 dolphin-supervise 处理；查看后如果没有需要处理的事项，只回复 NO_REPLY。'
 ```
 
 ## 机制强制的部分

@@ -870,7 +870,7 @@ class WatchOrca:
         self.save()
 
     def message(self, msg_id, msg_type, *, from_handle="structworker_1", to_handle="run:run_1",
-                created_at=None, delivered_at=None, read=0, thread_id=None, payload=None):
+                created_at=None, delivered_at=None, read=0, thread_id=None, subject="", payload=None):
         self.cfg["messages"].append({
             "id": msg_id,
             "type": msg_type,
@@ -880,6 +880,7 @@ class WatchOrca:
             "delivered_at": delivered_at or created_at,
             "read": read,
             "thread_id": thread_id,
+            "subject": subject,
             "payload": json.dumps(payload or {}),
         })
         self.save()
@@ -961,7 +962,7 @@ class WorkerWatchTest(InstalledHomeCase):
     def test_unread_escalation_is_due_after_5_minutes_for_unsettled_dispatch(self):
         self.orca.worker("ctx_live_esc", liveness="live", updated_at=iso_ago(10))
         self.orca.message("msg_fresh", "escalation", created_at=iso_ago(120), read=0,
-                          payload={"dispatchId": "ctx_live_esc", "failureKind": "hostFault"})
+                          payload={"dispatchId": "ctx_live_esc", "approval": {"tool": "Bash"}, "stopReason": "needs-input"})
         self.assertEqual(self.watch("due").returncode, 1)
         self.orca.cfg["messages"][0]["created_at"] = iso_ago(600)
         self.orca.cfg["messages"][0]["delivered_at"] = iso_ago(600)
@@ -974,19 +975,158 @@ class WorkerWatchTest(InstalledHomeCase):
         self.orca.save()
         self.assertEqual(self.watch("due").returncode, 1)
 
-    def test_worker_waiting_for_answer_is_not_due_until_answered(self):
+    def test_failed_dispatch_with_read_escalation_is_settled_but_unread_stays_due(self):
+        self.orca.worker("ctx_fail_read", worker_state="failed", dispatch_status="failed",
+                         terminal_state="retained", outcome="failed", liveness="exited",
+                         attention=["failure", "interruption"], updated_at=iso_ago(1200),
+                         detail="process_exited", last_error="Terminal closed by operator request")
+        self.orca.message("msg_read_stop", "escalation", created_at=iso_ago(1200), read=1,
+                          payload={"dispatchId": "ctx_fail_read", "stopReason": "lost"})
+        self.assertEqual(self.watch("due").returncode, 1)
+
+        self.orca.worker("ctx_fail_unread", worker_state="failed", dispatch_status="failed",
+                         terminal_state="retained", outcome="failed", liveness="exited",
+                         attention=["failure", "interruption"], updated_at=iso_ago(1200),
+                         detail="process_exited")
+        self.orca.message("msg_unread_stop", "escalation", created_at=iso_ago(1200), read=0,
+                          payload={"dispatchId": "ctx_fail_unread", "stopReason": "lost"})
+        result = self.watch("due")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ctx_fail_unread", result.stdout)
+        self.assertNotIn("ctx_fail_read", result.stdout)
+
+    def test_unread_stop_escalation_resolved_when_worker_live_again_but_approval_stays_due(self):
+        self.orca.worker("ctx_resumed", liveness="live", updated_at=iso_ago(10))
+        self.orca.message("msg_host_fault", "escalation", created_at=iso_ago(1200), read=0,
+                          payload={"dispatchId": "ctx_resumed", "failureKind": "hostFault"})
+        self.orca.message("msg_lost", "escalation", created_at=iso_ago(1200), read=0,
+                          subject="Worker was lost",
+                          payload={"dispatchId": "ctx_resumed"})
+        self.orca.message("msg_stopped", "escalation", created_at=iso_ago(1200), read=0,
+                          subject="Worker stopped unexpectedly",
+                          payload={"dispatchId": "ctx_resumed"})
+        self.assertEqual(self.watch("due").returncode, 1)
+        self.orca.message("msg_perm", "escalation", created_at=iso_ago(1200), read=0,
+                          subject="Permission request",
+                          payload={"dispatchId": "ctx_resumed", "approval": {"tool": "Bash"}, "stopReason": "needs-input"})
+        result = self.watch("due")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("msg_perm", result.stdout)
+        self.assertNotIn("msg_host_fault", result.stdout)
+        self.assertNotIn("msg_lost", result.stdout)
+        self.assertNotIn("msg_stopped", result.stdout)
+
+    def test_unread_question_and_worker_done_due_after_5_minutes(self):
+        self.orca.worker("ctx_q_live", liveness="live", updated_at=iso_ago(10))
+        self.orca.message("msg_q_unread", "question", from_handle="dispatch:ctx_q_live",
+                          to_handle="run:run_1", created_at=iso_ago(600), read=0,
+                          thread_id="msg_q_unread", payload={"dispatchId": "ctx_q_live"})
+        result = self.watch("due")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("msg_q_unread", result.stdout)
+        # Answered question is resolved even if still marked unread.
+        self.orca.message("msg_q_reply", "status", from_handle="run:run_1",
+                          to_handle="dispatch:ctx_q_live", created_at=iso_ago(300), read=1,
+                          thread_id="msg_q_unread", payload={})
+        self.assertEqual(self.watch("due").returncode, 1)
+
+        # Unread worker_done is due even when the dispatch is already settled.
+        self.orca.worker("ctx_done_settled", worker_state="succeeded", dispatch_status="completed",
+                         terminal_state="released", outcome="succeeded", liveness="exited",
+                         resource_state="released", updated_at=iso_ago(600))
+        self.orca.message("msg_done_unread", "worker_done", from_handle="dispatch:ctx_done_settled",
+                          to_handle="run:run_1", created_at=iso_ago(600), read=0,
+                          payload={"dispatchId": "ctx_done_settled", "outcome": "succeeded"})
+        result = self.watch("due")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("msg_done_unread", result.stdout)
+        self.assertIn("ctx_done_settled", result.stdout)
+
+    def test_worker_waiting_for_answer_skipped_only_when_question_read(self):
         self.orca.worker("ctx_wait", worker_state="ready", dispatch_status="dispatched",
                          liveness="exited", updated_at=iso_ago(1200))
         self.orca.message("msg_q1", "question", from_handle="dispatch:ctx_wait",
-                          to_handle="run:run_1", created_at=iso_ago(1200), read=1,
+                          to_handle="run:run_1", created_at=iso_ago(1200), read=0,
                           thread_id="msg_q1", payload={"dispatchId": "ctx_wait"})
+        # Unread unanswered question does NOT skip the exited worker.
+        unread = self.watch("due")
+        self.assertEqual(unread.returncode, 0, unread.stdout + unread.stderr)
+        self.assertIn("exited", unread.stdout)
+        self.assertIn("msg_q1", unread.stdout)
+        # Once read (still unanswered), Dolphin knows the worker is waiting on it.
+        self.orca.cfg["messages"][0]["read"] = 1
+        self.orca.save()
         self.assertEqual(self.watch("due").returncode, 1)
+        # Once answered, an exited worker becomes due again.
         self.orca.message("msg_a1", "status", from_handle="run:run_1",
                           to_handle="dispatch:ctx_wait", created_at=iso_ago(900), read=1,
                           thread_id="msg_q1", payload={})
         result = self.watch("due")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("ctx_wait", result.stdout)
+
+    def test_moving_observed_at_still_fires_after_5_minutes_and_resets_when_live(self):
+        now = time.time()
+        self.orca.worker("ctx_moving", liveness="exited", updated_at=iso_ago(10, now))
+        self.orca.cfg["workers"][0]["projection"]["liveness"]["observedAt"] = int(now * 1000)
+        self.orca.cfg["shows"]["ctx_moving"]["projection"]["liveness"]["observedAt"] = int(now * 1000)
+        self.orca.save()
+        # First check records first_seen_non_live; not due yet.
+        self.assertEqual(self.watch("due").returncode, 1)
+        # Simulate first check having happened 310s ago while observedAt keeps jumping to now.
+        saved = json.loads(self.state.read_text(encoding="utf-8"))
+        saved["first_seen_non_live"]["ctx_moving"] = time.time() - 310
+        self.state.write_text(json.dumps(saved), encoding="utf-8")
+        later = time.time()
+        self.orca.cfg["workers"][0]["projection"]["liveness"]["observedAt"] = int(later * 1000)
+        self.orca.cfg["shows"]["ctx_moving"]["projection"]["liveness"]["observedAt"] = int(later * 1000)
+        self.orca.save()
+        result = self.watch("due")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ctx_moving", result.stdout)
+        # Worker comes back to life in between -> first_seen_non_live resets.
+        self.orca.cfg["workers"][0]["projection"]["liveness"]["verdict"] = "live"
+        self.orca.cfg["shows"]["ctx_moving"]["projection"]["liveness"]["verdict"] = "live"
+        self.orca.cfg["shows"]["ctx_moving"]["observation"]["status"] = "live"
+        self.orca.save()
+        self.assertEqual(self.watch("due").returncode, 1)
+        saved = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertNotIn("ctx_moving", saved["first_seen_non_live"])
+        # Dies again with fresh observedAt -> starts over (not due immediately).
+        again = time.time()
+        self.orca.cfg["workers"][0]["projection"]["liveness"]["verdict"] = "exited"
+        self.orca.cfg["shows"]["ctx_moving"]["projection"]["liveness"]["verdict"] = "exited"
+        self.orca.cfg["shows"]["ctx_moving"]["observation"]["status"] = "missing"
+        self.orca.cfg["workers"][0]["projection"]["liveness"]["observedAt"] = int(again * 1000)
+        self.orca.cfg["shows"]["ctx_moving"]["projection"]["liveness"]["observedAt"] = int(again * 1000)
+        self.orca.save()
+        self.assertEqual(self.watch("due").returncode, 1)
+
+    def test_real_incident_replay_fires_at_5_minutes(self):
+        t0 = time.time()
+        self.orca.worker("ctx_incident", worker_state="ready", dispatch_status="dispatched",
+                         terminal_state="active", outcome="in_progress", liveness="exited",
+                         attention=["interruption"], updated_at=iso_ago(0, t0),
+                         detail="input_accepted")
+        self.orca.message("msg_incident", "escalation", from_handle="structworker_incident",
+                          to_handle="run:run_1", created_at=iso_ago(0, t0), delivered_at=iso_ago(-1, t0),
+                          read=0, payload={"dispatchId": "ctx_incident", "failureKind": "hostFault",
+                                           "turnOutcome": "interruption"})
+        # Right after the crash: not due yet.
+        self.assertEqual(self.watch("due").returncode, 1)
+        # Five minutes later: due with both exited worker and unread hostFault escalation.
+        self.orca.cfg["shows"]["ctx_incident"]["worker"]["updatedAt"] = iso_ago(301, t0)
+        self.orca.cfg["messages"][0]["created_at"] = iso_ago(301, t0)
+        self.orca.cfg["messages"][0]["delivered_at"] = iso_ago(300, t0)
+        saved = json.loads(self.state.read_text(encoding="utf-8"))
+        saved["first_seen_non_live"]["ctx_incident"] = t0 - 301
+        self.state.write_text(json.dumps(saved), encoding="utf-8")
+        self.orca.save()
+        result = self.watch("due")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ctx_incident", result.stdout)
+        self.assertIn("msg_incident", result.stdout)
+        self.assertIn("hostFault", result.stdout)
 
     def test_usage_limit_wait_suppresses_before_reset_and_wakes_after(self):
         self.orca.worker("ctx_limit", worker_state="ready", dispatch_status="dispatched",

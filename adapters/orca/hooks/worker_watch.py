@@ -13,13 +13,16 @@ anything in Orca.
 
 due     precheck for Orca's 10-minute automation: exit 0 and print findings when
         Dolphin should wake (an unsettled dispatch has had no live process for at
-        least 5 minutes, a coordinator escalation is still unread after 5 minutes
-        for an unsettled dispatch, or the Orca CLI failed or returned unexpected
+        least 5 minutes, a coordinator escalation/question/worker_done is still
+        unread after 5 minutes, or the Orca CLI failed or returned unexpected
         data). Exit 1 when nothing is due. Skips live workers, settled workers
-        (succeeded/done, stopped, or released), workers waiting for Dolphin's
-        answer, and workers inside a usage-limit wait (until continuesAt or
-        resetsAt plus 5 minutes). Each stop wakes at most once per hour until
-        resolved; a different stop within that hour still wakes.
+        (succeeded/done, stopped, released, or failed whose stop escalations are
+        all read), workers waiting for Dolphin's answer on a read question, and
+        workers inside a usage-limit wait (until continuesAt or resetsAt plus
+        5 minutes). A stop escalation is resolved once its worker is live again;
+        an unanswered question is resolved once replied; unread worker_done is
+        due even for a settled dispatch. Each stop wakes at most once per hour
+        until resolved; a different stop within that hour still wakes.
 report  prints every current finding (no hourly throttle): exit 0 when healthy
         or findings are printed, exit 2 when the Orca CLI fails or returns
         unexpected data.
@@ -57,6 +60,9 @@ SETTLED_WORKER_STATES = {"succeeded", "stopped", "done", "completed"}
 SETTLED_DISPATCH_STATUSES = {"completed", "done", "stopped", "cancelled", "canceled"}
 SETTLED_TERMINAL_STATES = {"released"}
 SETTLED_OUTCOMES = {"succeeded", "stopped"}
+WATCHED_MESSAGE_TYPES = {"escalation", "question", "worker_done"}
+STOP_REASONS = {"lost", "errored", "stopped", "finished"}
+STOP_OUTCOMES = {"interruption", "failure"}
 
 
 class WatchError(Exception):
@@ -192,7 +198,7 @@ def is_coordinator_message(message):
     return isinstance(to_handle, str) and to_handle.startswith("run:")
 
 
-def is_settled(row):
+def is_settled(row, escalations=()):
     proj = row.get("projection") or {}
     stage = proj.get("stage") or {}
     resource = proj.get("resource") or {}
@@ -201,13 +207,30 @@ def is_settled(row):
     terminal_state = row.get("terminalState") or resource.get("terminalState")
     outcome = proj.get("outcome") or row.get("outcome")
     resource_state = resource.get("state")
-    return (
+    if (
         worker_state in SETTLED_WORKER_STATES
         or dispatch_status in SETTLED_DISPATCH_STATUSES
         or terminal_state in SETTLED_TERMINAL_STATES
         or outcome in SETTLED_OUTCOMES
         or resource_state == "released"
-    )
+    ):
+        return True
+    if (worker_state == "failed" or outcome == "failed") and escalations and all(m.get("read") for m in escalations):
+        return True
+    return False
+
+
+def is_stop_escalation(message, payload):
+    if payload.get("approval") or payload.get("stopReason") == "needs-input" or payload.get("modelWait"):
+        return False
+    if payload.get("failureKind"):
+        return True
+    if payload.get("stopReason") in STOP_REASONS:
+        return True
+    if payload.get("turnOutcome") in STOP_OUTCOMES:
+        return True
+    subject = (message.get("subject") or "").lower()
+    return "stopped" in subject or "lost" in subject
 
 
 def liveness_verdict(row, shown=None):
@@ -234,18 +257,23 @@ def sort_key_time(message):
     return (ts, seq if isinstance(seq, (int, float)) else 0)
 
 
-def waiting_for_answer(dispatch_id, messages):
-    replied_threads = set()
+def replied_thread_ids(messages):
+    replied = set()
     for msg in messages:
         thread = msg.get("thread_id")
         if thread and msg.get("id") != thread:
-            replied_threads.add(thread)
+            replied.add(thread)
+    return replied
+
+
+def waiting_for_answer(dispatch_id, messages, replied_threads):
     for msg in messages:
         if msg.get("type") != "question" or not is_coordinator_message(msg):
             continue
         if message_dispatch_id(msg) != dispatch_id:
             continue
-        if msg.get("id") not in replied_threads:
+        # Only skip when Dolphin has already read the question; unread ones still wake.
+        if msg.get("read") and msg.get("id") not in replied_threads:
             return True
     return False
 
@@ -266,6 +294,12 @@ def usage_limit_resume_at(escalations_for_dispatch):
 
 
 def non_live_since(dispatch_id, row, shown, escalations, first_seen, now):
+    seen = first_seen.get(dispatch_id)
+    if seen is None:
+        first_seen[dispatch_id] = now
+        seen = now
+    else:
+        seen = float(seen)
     candidates = []
     sources = [row.get("projection") or {}]
     if shown:
@@ -282,15 +316,17 @@ def non_live_since(dispatch_id, row, shown, escalations, first_seen, now):
         candidates.append(parse_time(msg.get("delivered_at")))
         candidates.append(parse_time(msg.get("created_at")))
     valid = [ts for ts in candidates if ts is not None and ts <= now]
-    if valid:
-        return max(valid)
-    return first_seen.setdefault(dispatch_id, now)
+    if not valid:
+        return seen
+    # Never let a refreshed observedAt keep resetting the dead-worker clock past first_seen.
+    return min(seen, max(valid))
 
 
 def inspect_state(orca_bin, now, first_seen):
     workers = fetch_workers(orca_bin)
     messages = fetch_inbox(orca_bin)
     worker_by_id = {w["dispatchId"]: w for w in workers}
+    replied_threads = replied_thread_ids(messages)
 
     escalations_by_dispatch = {}
     for msg in messages:
@@ -305,22 +341,22 @@ def inspect_state(orca_bin, now, first_seen):
 
     for row in workers:
         dispatch_id = row["dispatchId"]
-        if is_settled(row):
+        escs = escalations_by_dispatch.get(dispatch_id, [])
+        if is_settled(row, escs):
             continue
         verdict = liveness_verdict(row)
-        escs = escalations_by_dispatch.get(dispatch_id, [])
         resume_ts = usage_limit_resume_at(escs)
         if resume_ts is not None and now < resume_ts + GRACE_SECONDS:
             continue
         if verdict == "live":
             continue
         shown = fetch_worker(orca_bin, dispatch_id)
-        if is_settled(shown.get("projection") or {}) or is_settled(shown.get("worker") or {}):
+        if is_settled(shown.get("projection") or {}, escs) or is_settled(shown.get("worker") or {}, escs):
             continue
         verdict = liveness_verdict(row, shown)
         if verdict == "live":
             continue
-        if waiting_for_answer(dispatch_id, messages):
+        if waiting_for_answer(dispatch_id, messages, replied_threads):
             continue
         active_non_live.add(dispatch_id)
         since = non_live_since(dispatch_id, row, shown, escs, first_seen, now)
@@ -338,31 +374,55 @@ def inspect_state(orca_bin, now, first_seen):
         if stale_id not in active_non_live:
             del first_seen[stale_id]
 
-    for dispatch_id, escs in sorted(escalations_by_dispatch.items()):
+    for msg in messages:
+        msg_type = msg.get("type")
+        if msg_type not in WATCHED_MESSAGE_TYPES or not is_coordinator_message(msg):
+            continue
+        if msg.get("read"):
+            continue
+        msg_ts = parse_time(msg.get("delivered_at")) or parse_time(msg.get("created_at"))
+        age = GRACE_SECONDS if msg_ts is None else int(now - msg_ts)
+        if age < GRACE_SECONDS:
+            continue
+        payload = parse_payload(msg)
+        dispatch_id = message_dispatch_id(msg, payload) or "unknown"
+        msg_id = msg.get("id") or "unknown"
         row = worker_by_id.get(dispatch_id)
-        if row is not None and is_settled(row):
+        escs = escalations_by_dispatch.get(dispatch_id, [])
+
+        if msg_type == "worker_done":
+            findings.append((
+                "worker_done:%s" % msg_id,
+                "unread worker_done %s for dispatch %s after %ds" % (msg_id, dispatch_id, age),
+            ))
+            continue
+
+        if msg_type == "question":
+            if msg_id in replied_threads:
+                continue
+            if row is not None and is_settled(row, escs):
+                continue
+            findings.append((
+                "question:%s" % msg_id,
+                "unread question %s for dispatch %s after %ds" % (msg_id, dispatch_id, age),
+            ))
+            continue
+
+        # escalation
+        if row is not None and is_settled(row, escs):
+            continue
+        stop_esc = is_stop_escalation(msg, payload)
+        if row is not None and liveness_verdict(row) == "live" and stop_esc:
             continue
         resume_ts = usage_limit_resume_at(escs)
-        if resume_ts is not None and now < resume_ts + GRACE_SECONDS:
+        if stop_esc and resume_ts is not None and now < resume_ts + GRACE_SECONDS:
             continue
-        for msg in escs:
-            if msg.get("read"):
-                continue
-            msg_ts = parse_time(msg.get("delivered_at")) or parse_time(msg.get("created_at"))
-            if msg_ts is None:
-                age = GRACE_SECONDS
-            else:
-                age = int(now - msg_ts)
-            if age < GRACE_SECONDS:
-                continue
-            payload = parse_payload(msg)
-            kind = payload.get("failureKind") or "escalation"
-            msg_id = msg.get("id") or "unknown"
-            findings.append((
-                "escalation:%s" % msg_id,
-                "unread escalation %s for dispatch %s (kind=%s) after %ds"
-                % (msg_id, dispatch_id, kind, age),
-            ))
+        kind = payload.get("failureKind") or payload.get("stopReason") or "escalation"
+        findings.append((
+            "escalation:%s" % msg_id,
+            "unread escalation %s for dispatch %s (kind=%s) after %ds"
+            % (msg_id, dispatch_id, kind, age),
+        ))
 
     return workers, findings
 
