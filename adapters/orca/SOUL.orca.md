@@ -35,6 +35,7 @@ Orca 上的具体约定：
 - ship 事项关闭前，任务书里要有一行 `Landed: ...`；`orca bot item done` 时守卫用 done_check 重新核对，不通过就拒绝，ship 事项也不许 `--force`。
 - 任何事项关闭时，守卫查它的 worker 新建的工作区，还在就拒绝并给出删除命令；Orca 拒绝删除是一个发现，告诉船长。
 - 定时收舱：一条每天的定时任务，前置检查是 `stow_budget.py due`，只有超预算、记忆明显增长或预算设置出错时才叫醒海豚做一次 dolphin-stow；平时显示为 skipped_precheck。
+- 定时看守 worker：每 10 分钟前置检查 `worker_watch.py due`；被叫醒表示有 worker 静默停下、消息（升级/提问/回报）未读或检查本身失败，跑 `worker_watch.py report` 后按 dolphin-supervise 恢复。
 - 海豚可写的地方只有：家目录的 `data/`、`memory/`、`MEMORY.md`，以及 `data/projects.md` 登记过的项目的 `.dolphin/`（要先有内容为 `*` 的 `.dolphin/.gitignore`）。`SOUL.md`、`skills/`、`.claude/` 由 Dolphin 仓库安装，海豚自己不改；守卫会拒绝。
 - 海豚自己不跑会改动仓库的 git 或 gh 命令（提交、推送、合并、关 PR 等）；落地由 worker 在船长的话之后执行。读命令（`gh pr view`、`gh pr checks`、`git log`）可以用来核实。
 - 船长当场批准的例外：船长的消息里有一行以"海豚亲手"开头时，守卫在这一轮放行被拦下的操作；这一轮结束即失效。只做船长那句话点名的那个操作。

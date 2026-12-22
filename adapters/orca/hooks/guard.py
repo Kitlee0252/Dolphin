@@ -34,7 +34,7 @@ DOD_FILE = HOME / "skills" / "dolphin-dispatch" / "definition-of-done.md"
 NOTES_DIR = ".dolphin"
 IGNORE_ALL = "*\n"
 PROJECT_LINE = re.compile(r"^-[^|]+\|\s*(/[^\s|（(]+)", re.MULTILINE)
-RUNNABLE = {"brief_check.py", "done_check.py", "stow_budget.py"}
+RUNNABLE = {"brief_check.py", "done_check.py", "stow_budget.py", "worker_watch.py"}
 PYTHONS = {"python3", "python"}
 
 sys.path.insert(0, str(HOOKS_DIR))

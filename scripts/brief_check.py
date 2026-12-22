@@ -20,6 +20,7 @@ KINDS = {
 }
 CODE_DELIVERIES = {"no-mistakes", "direct-PR", "local-only"}
 SPEC_FIELDS = ["Kind", "Project", "Goal", "Deliverable", "Done means", "Delivery", "Autonomy", "Boundaries"]
+PID_KILL_RULE = "Stop only processes you started, by PID; never run pkill or killall."
 
 
 def sections(text):
@@ -84,6 +85,9 @@ def check(text, item=None, coding_block=None, dod_text=None):
 
     if "Report" not in parts:
         problems.append("missing '## Report' section")
+
+    if PID_KILL_RULE not in text:
+        problems.append("missing process-stop rule verbatim: %s" % PID_KILL_RULE)
 
     if kind == "ship" and delivery in CODE_DELIVERIES and coding_block:
         if coding_block.strip() not in text:

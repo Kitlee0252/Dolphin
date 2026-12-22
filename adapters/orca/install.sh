@@ -53,7 +53,7 @@ for skill in "$REPO"/core/skills/*/; do
 done
 
 SCRIPTS="brief_check.py done_check.py stow_budget.py"
-ORCA_HOOKS="guard.py resume_after_error.py"
+ORCA_HOOKS="guard.py resume_after_error.py worker_watch.py"
 mkdir -p "$STAGE/.claude/hooks"
 for hook in $ORCA_HOOKS; do
   cp "$REPO/adapters/orca/hooks/$hook" "$STAGE/.claude/hooks/$hook"

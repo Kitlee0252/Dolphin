@@ -17,6 +17,8 @@ Delivery: <no-mistakes | direct-PR | local-only | report-only | draft-only | sen
 Autonomy: <what the worker decides alone; what must come back to Dolphin as a question>
 Boundaries: <what the worker must never do in this task: e.g. no merge, no production data, no outward send, no secrets printed>
 
+Stop only processes you started, by PID; never run pkill or killall.
+
 <For a ship brief with code delivery, paste the captain's coding principles block from data/coding-principles.md here verbatim.>
 
 ## Definition of done
