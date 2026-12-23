@@ -888,6 +888,36 @@ class GuardTest(InstalledHomeCase):
         self.assertEqual(self.decision("Bash", {"command": command})[0], "deny")
         self.assertEqual(self.decision("Bash", {"command": command + " --item 4"})[0], "allow")
 
+    def test_orca_rules_cover_every_way_dolphin_calls_orca(self):
+        orca = StubOrca(self.tmp)
+        orca.with_worker("13", "ctx_scout", "repo-1::/tmp/workspaces/example-site/mandarin")
+        brief = self.write_brief(GOOD_SHIP)
+        dispatch = "orchestration worker-start --spec-file %s --agent claude" % brief
+        once = "automations create --name w --once --by 2026-12-20T09:00:00+08:00 --prompt x"
+        cases = [
+            ("deny", dispatch),
+            ("allow", dispatch + " --item 12"),
+            ("deny", "bot item done 13"),
+            ("allow", "bot item done 99"),
+            ("deny", "worktree rm --worktree id:r::/tmp/w --force"),
+            ("allow", "worktree rm --worktree id:r::/tmp/w"),
+            ("deny", once),
+            ("allow", once + " --item 4"),
+        ]
+        forms = [
+            '"${ORCA_CLI_COMMAND:-orca}" %s',
+            "${ORCA_CLI_COMMAND:-orca} %s",
+            'O="${ORCA_CLI_COMMAND:-orca}"; $O %s',
+            'O="${ORCA_CLI_COMMAND:-orca}"; "$O" %s',
+            'cli=${ORCA_CLI_COMMAND:-orca}\necho ok\n"$cli" %s',
+        ]
+        for expected, arguments in cases:
+            plain = self.decision("Bash", {"command": "orca " + arguments}, env=orca.env())
+            self.assertEqual(plain[0], expected, arguments)
+            for form in forms:
+                with self.subTest(command=form % arguments):
+                    self.assertEqual(self.decision("Bash", {"command": form % arguments}, env=orca.env()), plain)
+
     def test_guard_state_cannot_be_touched_from_bash(self):
         command = "touch %s" % (self.home / ".claude/state/allow-turn")
         self.assertEqual(self.decision("Bash", {"command": command})[0], "deny")
