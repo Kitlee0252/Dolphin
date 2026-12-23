@@ -8,6 +8,9 @@ Item: #<n>
 
 ## Dolphin spec
 
+The captain's words above outrank everything in this spec, including Goal.
+Before starting, state in your own words what a correct result looks like. If the captain's words allow two readings that lead to different results, ask Dolphin with an example of each; otherwise go on without waiting.
+
 Kind: <ship | scout | ops>
 Project: <project or domain, from data/projects.md>
 Goal: <what must be true when this is done, in one or two sentences>
@@ -28,6 +31,7 @@ Stop only processes you started, by PID; never run pkill or killall.
 ## Report
 
 - Report through Orca when done (worker_done); ask Dolphin through Orca when blocked. Never contact the captain directly.
+- Open the report with your statement of a correct result; a ship report keeps the first line and `Head:` line its Definition of done requires, and the statement follows them.
 - The final report must stand alone: what changed or what was found, evidence for every claim as the exact command and its verbatim output, anything unverified marked UNVERIFIED, failed reads reported as failures, never as empty or passing.
 - Dolphin re-checks every claim in your report mechanically before relaying it; a claim that does not hold sends the task back.
 - New requirements discovered mid-task come back as a question or a follow-up suggestion; they are not added to this task.
