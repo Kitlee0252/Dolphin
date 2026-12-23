@@ -17,10 +17,10 @@ due     precheck for Orca's 10-minute automation: exit 0 and print findings when
         unread after 5 minutes, or the Orca CLI failed or returned unexpected
         data). Exit 1 when nothing is due. Skips live workers, settled workers
         (succeeded/done, stopped, released, or failed whose stop escalations are
-        all read), workers waiting for Dolphin's answer on a read question, and
-        workers inside a usage-limit wait (until continuesAt or resetsAt plus
-        5 minutes). A stop escalation is resolved once its worker is live again;
-        an unanswered question is resolved once replied; unread worker_done is
+        all read or that Orca marks as handedOnTo another dispatch), workers
+        waiting for Dolphin's answer on a read question, and workers inside a
+        usage-limit wait (until continuesAt or resetsAt plus 5 minutes). A stop
+        escalation is resolved once its worker is live again; an unanswered question is resolved once replied; unread worker_done is
         due even for a settled dispatch. Each stop wakes at most once per hour
         until resolved; a different stop within that hour still wakes.
 report  prints every current finding (no hourly throttle): exit 0 when healthy
@@ -198,6 +198,11 @@ def is_coordinator_message(message):
     return isinstance(to_handle, str) and to_handle.startswith("run:")
 
 
+def is_handed_on(data):
+    target = data.get("handedOnTo")
+    return isinstance(target, str) and bool(target.strip())
+
+
 def is_settled(row, escalations=()):
     proj = row.get("projection") or {}
     stage = proj.get("stage") or {}
@@ -215,7 +220,10 @@ def is_settled(row, escalations=()):
         or resource_state == "released"
     ):
         return True
-    if (worker_state == "failed" or outcome == "failed") and escalations and all(m.get("read") for m in escalations):
+    if (worker_state == "failed" or outcome == "failed") and (
+        (escalations and all(m.get("read") for m in escalations))
+        or is_handed_on(row)
+    ):
         return True
     return False
 
@@ -338,6 +346,7 @@ def inspect_state(orca_bin, now, first_seen):
 
     findings = []
     active_non_live = set()
+    settled_by_show = set()
 
     for row in workers:
         dispatch_id = row["dispatchId"]
@@ -351,7 +360,12 @@ def inspect_state(orca_bin, now, first_seen):
         if verdict == "live":
             continue
         shown = fetch_worker(orca_bin, dispatch_id)
-        if is_settled(shown.get("projection") or {}, escs) or is_settled(shown.get("worker") or {}, escs):
+        if (
+            is_settled(shown, escs)
+            or is_settled(shown.get("projection") or {}, escs)
+            or is_settled(shown.get("worker") or {}, escs)
+        ):
+            settled_by_show.add(dispatch_id)
             continue
         verdict = liveness_verdict(row, shown)
         if verdict == "live":
@@ -400,7 +414,7 @@ def inspect_state(orca_bin, now, first_seen):
         if msg_type == "question":
             if msg_id in replied_threads:
                 continue
-            if row is not None and is_settled(row, escs):
+            if dispatch_id in settled_by_show or (row is not None and is_settled(row, escs)):
                 continue
             findings.append((
                 "question:%s" % msg_id,
@@ -409,7 +423,7 @@ def inspect_state(orca_bin, now, first_seen):
             continue
 
         # escalation
-        if row is not None and is_settled(row, escs):
+        if dispatch_id in settled_by_show or (row is not None and is_settled(row, escs)):
             continue
         stop_esc = is_stop_escalation(msg, payload)
         if row is not None and liveness_verdict(row) == "live" and stop_esc:
