@@ -6,7 +6,8 @@
 # Managed (overwritten): SOUL.md, skills/dolphin-*/, .claude/hooks/, .claude/settings.json.
 # Created only when missing, never overwritten: data/ (the captain's private master store),
 #   including data/startup-memory-budget (default 7500, as in FirstMate).
-# Never touched: AGENTS.md, CLAUDE.md, bot.json (Orca's), MEMORY.md, memory/.
+# Never touched: AGENTS.md, CLAUDE.md, bot.json (Orca's), MEMORY.md, memory/, and
+#   .claude/settings.local.json (this machine's personal settings, merged by Claude Code).
 # --check renders into a scratch folder and reports drift without changing the home.
 set -euo pipefail
 
@@ -53,7 +54,7 @@ for skill in "$REPO"/core/skills/*/; do
 done
 
 SCRIPTS="brief_check.py done_check.py stow_budget.py"
-ORCA_HOOKS="guard.py resume_after_error.py worker_watch.py"
+ORCA_HOOKS="guard.py restore_standing.py resume_after_error.py worker_watch.py"
 mkdir -p "$STAGE/.claude/hooks"
 for hook in $ORCA_HOOKS; do
   cp "$REPO/adapters/orca/hooks/$hook" "$STAGE/.claude/hooks/$hook"

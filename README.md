@@ -34,7 +34,18 @@ adapters/orca/install.sh --check          # 只检查家目录是否和仓库一
 
 - 覆盖：`SOUL.md`、`skills/dolphin-*/`、`.claude/hooks/`、`.claude/settings.json`。
 - 只在缺失时创建，从不覆盖：`data/`（包括启动记忆预算 `data/startup-memory-budget`，默认 7500）。
-- 从不碰：Orca 自己的 `AGENTS.md`、`CLAUDE.md`、`bot.json`，以及 `MEMORY.md`、`memory/`。
+- 从不碰：Orca 自己的 `AGENTS.md`、`CLAUDE.md`、`bot.json`，以及 `MEMORY.md`、`memory/`、`.claude/settings.local.json`。
+
+安装的设置只作用于海豚自己的会话：关掉 Claude Code 自动记忆（只留 Orca 的 `MEMORY.md`）、内置技能，以及 `Agent`、`AskUserQuestion`、`ScheduleWakeup`、`ReportFindings`、`ListAgents` 这几个工具。
+
+只属于你个人的开关写在家目录的 `.claude/settings.local.json`，重装不覆盖，`--check` 也不当漂移。例如让自己的技能只能用 `/名字` 调用、断开用不到的 MCP 服务器和 claude.ai 连接器（删掉对应那一项即恢复，新开对话生效）：
+
+```json
+{
+  "skillOverrides": { "my-skill": "user-invocable-only" },
+  "deniedMcpServers": [{ "serverName": "example-server" }]
+}
+```
 
 装完后在海豚的 Home Chat 里开新对话，它才会重新读 SOUL.md。
 
@@ -61,6 +72,8 @@ orca automations create --name 'Dolphin worker watch' --bot <海豚的名字> --
 ```
 
 ## 机制强制的部分
+
+压缩之后，`data/captain.md`、`data/grants.md`、`data/learnings.md`、`data/projects.md` 由 `adapters/orca/hooks/restore_standing.py` 重新放进上下文；读不到会明说，单个文件超出钩子的 10,000 字符上限时只放开头并明说要读全文。
 
 必须每次都发生的事不靠海豚记得，由 `adapters/orca/hooks/guard.py` 在海豚自己的会话里强制：
 

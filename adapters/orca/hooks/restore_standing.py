@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Put one of Dolphin's standing files back into context after a compaction.
+
+SessionStart hook (matcher "compact"), one entry per file: restore_standing.py <file in data/>.
+Installed to <bot home>/.claude/hooks/; the bot home is two levels up.
+
+Claude Code replaces a hook output over 10,000 characters with a short preview that
+Claude is not asked to open, so a file that does not fit is cut here, and says so first.
+"""
+import sys
+from pathlib import Path
+
+HOME = Path(__file__).resolve().parents[2]
+CAP = 10000
+
+
+def length(text):
+    """Characters as Claude Code counts them: UTF-16 code units."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def restored(name):
+    path = HOME / "data" / name
+    header = "压缩后补回 data/%s（%s）：\n" % (name, path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        return header + "读取失败（%s），内容没有补回：先查明原因，不要当它是空的。\n" % type(error).__name__
+    if length(header + text) <= CAP:
+        return header + text
+    header += "这个文件超出单条钩子上限，下面没有放全：行动前先用 Read 读完 %s，并告诉船长它需要瘦身。\n" % path
+    room = CAP - length(header)
+    return header + text.encode("utf-16-le")[:room * 2].decode("utf-16-le", errors="ignore")
+
+
+if __name__ == "__main__":
+    sys.stdout.buffer.write(restored(sys.argv[1]).encode("utf-8"))

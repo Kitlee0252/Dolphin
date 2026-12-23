@@ -538,6 +538,105 @@ class InstallTest(InstalledHomeCase):
         self.assertIn("not an Orca bot home", result.stderr)
 
 
+class LeanStartTest(InstalledHomeCase):
+    """Dolphin's chats start without what it never uses; the captain's own additions stay theirs."""
+
+    def settings(self):
+        return json.loads((self.home / ".claude/settings.json").read_text(encoding="utf-8"))
+
+    def test_unused_memory_tools_and_bundled_skills_are_off(self):
+        settings = self.settings()
+        self.assertIs(settings["autoMemoryEnabled"], False)
+        self.assertIs(settings["disableBundledSkills"], True)
+        self.assertEqual(sorted(settings["permissions"]["deny"]),
+                         ["Agent", "AskUserQuestion", "ListAgents", "ReportFindings", "ScheduleWakeup"])
+
+    def test_local_settings_survive_reinstall_and_are_not_drift(self):
+        local = self.home / ".claude/settings.local.json"
+        mine = '{"skillOverrides": {"my-skill": "user-invocable-only"}}\n'
+        local.write_text(mine, encoding="utf-8")
+        self.assertEqual(self.install("--check").returncode, 0)
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(local.read_text(encoding="utf-8"), mine)
+        self.assertEqual(self.install("--check").returncode, 0)
+        self.assertEqual(self.decision("Edit", {"file_path": str(local)})[0], "deny")
+
+
+class RestoreAfterCompactionTest(InstalledHomeCase):
+    """After a compaction the installed SessionStart hooks put the standing files back."""
+
+    FILES = ["captain.md", "grants.md", "learnings.md", "projects.md"]
+    CAP = 10000
+
+    def restore(self):
+        """Run every installed compact hook as Claude Code does; return each one's output."""
+        settings = json.loads((self.home / ".claude/settings.json").read_text(encoding="utf-8"))
+        groups = [g for g in settings["hooks"]["SessionStart"] if g["matcher"] == "compact"]
+        outputs = []
+        for hook in [h for g in groups for h in g["hooks"]]:
+            result = run(["sh", "-c", hook["command"]], stdin=json.dumps({"source": "compact"}))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs.append(result.stdout)
+        return outputs
+
+    def output_for(self, name):
+        found = [text for text in self.restore() if "data/%s" % name in text.split("\n", 1)[0]]
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def chars(self, text):
+        return len(text.encode("utf-16-le")) // 2
+
+    def test_each_standing_file_is_restored_whole_by_its_own_hook(self):
+        for name in self.FILES:
+            write_file(self.home / "data" / name, "# %s\n- 虚构内容 %s\n" % (name, name))
+        self.assertEqual(len(self.restore()), 4)
+        for name in self.FILES:
+            self.assertIn("# %s\n- 虚构内容 %s\n" % (name, name), self.output_for(name))
+
+    def test_files_are_read_when_the_hook_runs(self):
+        write_file(self.home / "data/grants.md", "- later edit\n")
+        self.assertIn("- later edit", self.output_for("grants.md"))
+
+    def test_missing_file_is_reported(self):
+        (self.home / "data/grants.md").unlink()
+        self.assertIn("读取失败", self.output_for("grants.md"))
+        self.assertNotIn("读取失败", self.output_for("captain.md"))
+
+    def test_unreadable_file_is_reported(self):
+        (self.home / "data/learnings.md").write_bytes(b"\xff\xfe broken")
+        self.assertIn("读取失败", self.output_for("learnings.md"))
+
+    def test_outgrown_file_stays_under_the_cap_and_says_it_is_cut(self):
+        write_file(self.home / "data/learnings.md", "开头标记\n" + "长" * 20000 + "\n结尾标记\n")
+        output = self.output_for("learnings.md")
+        self.assertLessEqual(self.chars(output), self.CAP)
+        notice = output[:500]
+        self.assertIn("没有放全", notice)
+        self.assertIn(str(self.home / "data/learnings.md"), notice)
+        self.assertIn("开头标记", output)
+        self.assertNotIn("结尾标记", output)
+
+    def test_cap_counts_characters_outside_the_basic_plane_twice(self):
+        write_file(self.home / "data/learnings.md", "\U0001F42C" * 8000)
+        output = self.output_for("learnings.md")
+        self.assertLessEqual(self.chars(output), self.CAP)
+        self.assertIn("没有放全", output)
+
+    def test_file_just_under_the_cap_is_whole(self):
+        text = "长" * 9800 + "结尾标记\n"
+        write_file(self.home / "data/learnings.md", text)
+        output = self.output_for("learnings.md")
+        self.assertIn(text, output)
+        self.assertNotIn("没有放全", output)
+
+    def test_restore_script_is_drift_checked(self):
+        (self.home / ".claude/hooks/restore_standing.py").write_text("# edited\n", encoding="utf-8")
+        result = self.install("--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("drift: .claude/hooks/restore_standing.py", result.stdout)
+
+
 class GuardTest(InstalledHomeCase):
     def write_brief(self, text, name="12-fix.md"):
         path = self.home / "data/briefs" / name
