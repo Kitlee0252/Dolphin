@@ -10,13 +10,16 @@ Installed to <bot home>/.claude/hooks/guard.py; the bot home is two levels up.
 The exception is armed only by a line in the captain's message that starts with
 EXCEPTION_MARKER; any other prompt (worker mail, automation wake) disarms it.
 
-A Bash command that names the guard's own files (GUARD_STATE) is denied unless
-the whole command, every part of it, is read with certainty as one of: running a
-read-only check script installed beside this file (RUNNABLE), viewing (VIEWERS,
-plus `sed -n <range>p`), or an orca command that carries the names only as text
-(ORCA_TEXT). Anything else, including any expansion or a redirect other than to
-/dev/null or another descriptor, cannot be told from a change and is denied.
-The captain's exception does not change this.
+A Bash command that names the guard's own files (GUARD_STATE) is split at
+; && || | and newlines. Each part that names them must be read with certainty as
+viewing (VIEWERS, grep, sed -n <range>p, sort without an output option), a run
+of a read-only check script installed beside this file (RUNNABLE), or an orca
+command that carries the names only as text (ORCA_TEXT); so must every command
+its output is piped to, as a viewer. Other parts are left to the other rules.
+The whole command is denied when its boundaries cannot be told (subshells,
+heredocs, backticks, braces, comments, &), or when another part could change
+what a part does or is unknowable (alias, eval, source, assignments, compound
+commands, cd into .claude, a program run by its file path). The captain's exception does not change this.
 
 Project notes live in <project>/.dolphin/ for each project in data/projects.md.
 They are writable only while .dolphin/.gitignore ignores everything ("*"), so
@@ -28,6 +31,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 HOOKS_DIR = Path(__file__).resolve().parent
 HOME = HOOKS_DIR.parents[1]
@@ -65,19 +69,44 @@ GUARD_STATE = re.compile(r"\.claude/(?:state|hooks|settings)|allow-turn")
 SEPARATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
 PREFIXES = {"sudo", "env", "command", "time", "nohup", "exec"}
 
-# The only shell syntax read as certain; whatever it does not match is unknown.
-SHELL_PIECE = re.compile(r"""
-    (?P<joined>\\\n)
-  | (?P<blank>[ \t]+)
-  | (?P<separator>&&|\|\||[;|\n])
-  | (?P<redirect>(?:(?<![^ \t\n;|&])[12])?>(?:&[12]|[ \t]*/dev/null)(?![^ \t\n;|&]))
-  | '(?P<single>[^']*)'
-  | "(?P<double>(?:[^"\\$`]|\\[\s\S])*)"
-  | \\(?P<escaped>.)
-  | (?P<bare>[^ \t\n;|&<>(){}$`'"\\]+)
-""", re.VERBOSE)
+# Shell syntax whose extent is certain; anything it does not match is unknown.
+NAME = r"[A-Za-z_]\w*"
+# A command substitution with no nesting, heredoc or comment inside.
+SUBSTITUTION = r'''\$\((?:[^()'"`\\#<$]|'[^']*'|"(?:[^"\\$`]|\\.)*"|\$NAME)*\)'''.replace("NAME", NAME)
+EXPANSION = r"\$%s|\$\{#?%s\}|\$[?#@*$!0-9]|%s" % (NAME, NAME, SUBSTITUTION)
+EDGE_BEFORE = r"(?<![^ \t\n;|&])"
+EDGE_AFTER = r"(?![^ \t\n;|&])"
+SHELL_PIECE = re.compile("|".join([
+    r"(?P<joined>\\\n)",
+    r"(?P<blank>[ \t]+)",
+    r"(?P<separator>&&|\|\||[;|\n])",
+    # Output dropped or sent to another descriptor writes nothing.
+    r"(?P<quiet>(?:%s[12])?>(?:&[12]|[ \t]*/dev/null)%s)" % (EDGE_BEFORE, EDGE_AFTER),
+    r"(?P<redirect>(?:&>|>&|>>|>\||>|<(?![<>]))(?!\())",
+    # The one expansion read as a plain word: how Dolphin is told to call orca.
+    r'''(?P<orca>%s"\$\{ORCA_CLI_COMMAND:-orca\}"%s)''' % (EDGE_BEFORE, EDGE_AFTER),
+    r"'(?P<single>[^']*)'",
+    r'''"(?P<double>(?:[^"\\$`]|\\[\s\S]|%s|\$(?![({\[]))*)"''' % EXPANSION,
+    r"(?P<expansion>%s)" % EXPANSION,
+    r"\\(?P<escaped>.)",
+    # Braces only as git writes @{u}; any other brace may group or expand.
+    r'''(?P<bare>(?:@\{\w*\}|[^ \t\n;|&<>(){}$`'"\\])+)''',
+]))
 # None of these has an option that writes a file or runs a program.
-VIEWERS = {"cat", "cd", "echo", "head", "jq", "ls", "pwd", "tail", "true", "wc"}
+VIEWERS = {"cat", "cut", "echo", "head", "jq", "ls", "nl", "pwd", "tail", "tr", "true", "wc"}
+SORT_OPTION = re.compile(r"-[bdfghinrsuV]+|-[kt].*")
+# Builtins that change what a later command does, and compound commands, whose
+# output leaves through a later part than the one that produced it.
+CHANGES_SHELL = {
+    ".", "alias", "autoload", "declare", "disable", "emulate", "enable", "eval", "exec", "export",
+    "float", "getopts", "hash", "integer", "let", "local", "mapfile", "read", "readarray", "readonly",
+    "rehash", "set", "setopt", "shopt", "source", "trap", "typeset", "unalias", "unfunction", "unhash",
+    "unset", "unsetopt", "zmodload",
+    "!", "case", "coproc", "do", "done", "elif", "else", "end", "esac", "fi", "for", "foreach",
+    "function", "if", "repeat", "select", "then", "until", "while",
+}
+ASSIGNMENT = re.compile(r"%s(?:\[[^\]]*\])?\+?=" % NAME)
+LAST_ARGUMENT = re.compile(r"\$\{?_(?!\w)")
 # grep may be ugrep, whose long options can write files and run programs.
 GREP_OPTION = re.compile(r"-[cEFGhHiIlLnoqrRsvwxz]+|-[ABCm]\d*|-e|--|--(?:include|exclude|exclude-dir|color)(?:=.*)?")
 SED_PRINT = re.compile(r"(?:\d+|\$)(?:,(?:\d+|\$))?p")
@@ -261,42 +290,89 @@ def runs_check_script(tokens, cwd):
     return not any(GUARD_STATE.search(t) for t in args[1:])
 
 
-def shell_commands(command):
-    """The commands of a shell line as the shell would see their words, or None if unsure."""
-    commands, words, word, position = [], [], None, 0
+class Part(NamedTuple):
+    """One command between separators, as far as it can be read."""
+    words: list
+    text: str
+    unclear: bool  # holds an expansion, or a redirect that reads or writes a file
+    piped: bool    # its output goes into the next part
+
+
+def shell_parts(command):
+    """The parts of a shell line, or None when their boundaries are not certain."""
+    parts, words, word, unclear, start, position = [], [], None, False, 0, 0
     while position < len(command):
         piece = SHELL_PIECE.match(command, position)
         if not piece:
             return None
-        position = piece.end()
+        before, position = position, piece.end()
         kind, text = piece.lastgroup, piece.group(piece.lastgroup)
         if kind == "joined":
             continue
-        if kind in ("single", "double", "escaped", "bare"):
+        if kind in ("orca", "single", "double", "expansion", "escaped", "bare"):
             # A leading glob can expand into an option, a leading # hides the rest.
             if kind == "bare" and word is None and text[0] in "*?[#":
                 return None
+            if kind == "orca":
+                text = "orca"
+            if kind == "expansion":
+                unclear = True
             if kind == "double":
+                unclear = unclear or "$" in re.sub(r"\\[\s\S]", "", text)
                 text = re.sub(r'\\(["\\$`])|\\\n', r"\1", text)
             word = (word or "") + text
             continue
         if word is not None:
             words.append(word)
             word = None
-        if kind == "separator" and words:
-            commands.append(words)
-            words = []
+        if kind == "redirect":
+            if not words:
+                return None
+            unclear = True
+        if kind == "separator":
+            if words:
+                parts.append(Part(words, command[start:before], unclear, text == "|"))
+                words, unclear = [], False
+            start = position
     if word is not None:
         words.append(word)
     if words:
-        commands.append(words)
-    return commands
+        parts.append(Part(words, command[start:], unclear, False))
+    return parts
+
+
+def changes_later_parts(part):
+    """True when the part could change what another part does."""
+    words = part.words
+    while words and words[0] in {"builtin", "command", "nocorrect", "noglob", "time", "-"}:
+        words = words[1:]
+    if not words:
+        return False
+    if all(ASSIGNMENT.match(w) for w in words):
+        return True
+    while ASSIGNMENT.match(words[0]):
+        words = words[1:]
+    program, args = words[0], words[1:]
+    if program in ("cd", "chdir", "pushd"):
+        # The directory outlives the command: later names would not spell .claude.
+        return part.unclear or any(a == "-" or ".claude" in a.lower() or set(a) & set("*?[") for a in args)
+    if program in ("print", "printf"):
+        return "-v" in args
+    # An expanded command word could be any of these, and a program run by its
+    # file path could be anything.
+    expanded = part.unclear and "$" in program
+    return expanded or "/" in program or program in CHANGES_SHELL
 
 
 def only_views(words):
     program, args = words[0], words[1:]
     if program in VIEWERS:
         return True
+    if program == "sort":
+        return all(SORT_OPTION.fullmatch(a) for a in args if a.startswith("-"))
+    if program == "uniq":
+        # A second operand is an output file, so it may only read its input pipe.
+        return all(a.startswith("-") for a in args)
     if program == "grep":
         return all(GREP_OPTION.fullmatch(a) for a in args if a.startswith("-"))
     if program == "sed":
@@ -327,16 +403,29 @@ def only_mentions(words):
     return True
 
 
-def changes_nothing(command, cwd):
-    """True only when every part of the command is known to leave the guard's files alone."""
-    commands = shell_commands(command)
-    if commands is None:
+def runs_only_check_script(words, cwd):
+    """True for `python3 [-I] <check script> ...`, with no flag that runs other code."""
+    script = words[2:] if words[1:2] == ["-I"] else words[1:]
+    return bool(script) and not script[0].startswith("-") and runs_check_script(words, cwd)
+
+
+def leaves_guard_alone(command, cwd):
+    """True only when no part of the command can change the guard's files by naming them."""
+    parts = shell_parts(command)
+    if parts is None or any(changes_later_parts(part) or LAST_ARGUMENT.search(part.text) and part.unclear
+                            for part in parts):
         return False
-    for words in commands:
-        script = words[2:] if words[1:2] == ["-I"] else words[1:]
-        runs_script = script[:1] and not script[0].startswith("-") and runs_check_script(words, cwd)
-        if not (runs_script or only_views(words) or only_mentions(words)):
-            return False
+    from_guard = False  # the part reads the output of one that names the guard's files
+    for part in parts:
+        names = bool(GUARD_STATE.search(part.text) or GUARD_STATE.search(" ".join(part.words)))
+        if from_guard:
+            if part.unclear or not only_views(part.words):
+                return False
+        elif names:
+            if part.unclear or not (only_views(part.words) or only_mentions(part.words)
+                                    or runs_only_check_script(part.words, cwd)):
+                return False
+        from_guard = part.piped and (names or from_guard)
     return True
 
 
@@ -433,12 +522,15 @@ def check_item_done(tokens):
 
 
 def check_bash(command, cwd):
-    names_guard = any(not runs_check_script(tokens, cwd) and GUARD_STATE.search(" ".join(tokens))
-                      for tokens in simple_commands(command))
-    if names_guard and not changes_nothing(command, cwd):
+    # The literal text too: splitting into simple commands loses a path that
+    # follows a substitution or heredoc.
+    names_guard = GUARD_STATE.search(command) or any(
+        GUARD_STATE.search(" ".join(tokens)) for tokens in simple_commands(command)
+        if not runs_check_script(tokens, cwd))
+    if names_guard and not leaves_guard_alone(command, cwd):
         return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。"
-                    "只查看请单用 cat、ls、grep、head、tail、wc、jq 或 sed -n；"
-                    "只是在 orca 的文字参数里提到路径时用单引号。")
+                    "只查看就让提到这些路径的那一段单用 cat、ls、grep、head、tail、wc、jq 或 sed -n，"
+                    "不带变量、重定向、循环，也不先 cd 进 .claude；只是在 orca 的文字参数里提到时用单引号。")
     for tokens in simple_commands(command):
         program = tokens[0]
         if program == "orca" and tokens[1:4] == ["bot", "item", "done"]:

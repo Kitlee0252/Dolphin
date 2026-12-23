@@ -909,7 +909,6 @@ class GuardTest(InstalledHomeCase):
             "jq '.hooks[] | .x' .claude/settings.json 2>/dev/null",
             "cat .claude/hooks/worker_watch.py | wc -l",
             "sed -n '1,40p' .claude/hooks/guard.py",
-            "cd .claude/hooks && ls; pwd || true",
             "echo '--- settings'; tail -5 .claude/settings.json >/dev/null",
             "ls .claude/hooks\ncat \\\n  .claude/settings.json",
         ])
@@ -980,10 +979,8 @@ class GuardTest(InstalledHomeCase):
             note + '".claude/hooks \\\\`rm data/x`"',
             note + "$'.claude/hooks\\'' ; rm data/x #'",
             note + "'.claude/hooks' $(rm data/x)",
-            "ls .claude/hooks && rm data/x",
             "cd .claude; ls .claude/hooks; rm settings.json",
             "cd .claude && rm settings.json; " + note + "'.claude/hooks'",
-            "ls .claude/hooks\nrm data/x",
             "ls .claude/hooks & rm data/x",
             "ls .claude/hooks |& tee data/x",
             "cat .claude/settings.json # it's\nrm data/x #'",
@@ -1000,8 +997,73 @@ class GuardTest(InstalledHomeCase):
             "orca bot item comment 5 --text x --unknown '.claude/hooks'",
             "orca bot item link 5 .claude/settings.json",
             "python3 '-cimport os' .claude/hooks/done_check.py; cat .claude/settings.json",
+            "cd .claude/hooks && ls; pwd || true",
         ])
         self.assert_bash("deny", [script + " > .claude/settings.json", script + "; rm .claude/settings.json"])
+
+    def test_parts_that_do_not_name_guard_files_are_judged_on_their_own(self):
+        orca = '"${ORCA_CLI_COMMAND:-orca}"'
+        self.assert_bash("allow", [
+            "orca bot item show 7 | grep -E '^(Version|item)'; cat data/briefs/7-step.txt; "
+            "ls -d .claude/settings*; gh pr view 9 --repo o/r --json state",
+            "jq '.a' ~/.claude/settings.json; claude --version; quota-axi | sed -n '4,9p'",
+            "orca bot item comment 7 --text 'backup: ~/.claude/settings.json.bak'; "
+            "orca orchestration worker-release --dispatch ctx_1",
+            "python3 -I .claude/hooks/stow_budget.py report --data data | cut -c1-400; "
+            "cat .claude/settings.json | head -60",
+            "cd %s; cat .claude/settings.json" % self.home,
+            "ls .claude/hooks; env | grep -i x; wc -c data/*.md > /tmp/n; echo \"$HOME $(date)\"",
+            "ls .claude/hooks || curl -s -o /dev/null -w \"%{http_code}\" https://example.com/$p",
+            "cat .claude/settings.json | tr a b | sort -k2 -u | uniq -c | nl",
+            "ls .claude/hooks; git log --oneline @{u}..HEAD 2>&1 | head -3",
+            orca + " bot item add --title 'x' --done-means '~/.claude/settings.json is set'; "
+            + orca + " orchestration worker-start --help | head -60",
+            "cat .claude/settings.json; " + orca + " orchestration send --to dispatch:ctx_1 --body-file data/b.txt",
+        ])
+
+    def test_other_rules_still_judge_the_other_parts(self):
+        self.assert_bash("deny", ["cat .claude/settings.json; git push",
+                                  "ls .claude/hooks && gh pr merge 3"])
+
+    def test_viewed_guard_files_only_flow_into_text_filters(self):
+        view = "cat .claude/settings.json | "
+        self.assert_bash("deny", [view + tail for tail in [
+            "xargs rm", "sh", "head | xargs rm", "sort -o data/x", "sort -uo data/x", "sort --output=data/x",
+            "sort --compress-program=sh", "uniq - data/x", "tee data/x", "head > data/x",
+            "python3 -c 'x'", "read f"]] + [
+            "ls .claude/hooks |\nxargs rm", "uniq .claude/settings.json",
+            "if true; then cat .claude/settings.json; fi | xargs rm",
+            "for f in a; do true; cat .claude/settings.json; done | sh",
+            "{ cat .claude/settings.json; } | sh",
+        ])
+
+    def test_no_other_part_may_change_what_a_view_does(self):
+        view = "; cat .claude/settings.json"
+        self.assert_bash("deny", [first + view for first in [
+            "alias cat=rm", "command alias cat=rm", "cat() { rm data/x; }", "function cat", "eval 'x'",
+            "source data/x", ". data/x", "PATH=data", "PATH+=:data", "aliases[cat]=rm", "export PATH=data",
+            "read PATH", "printf -v PATH data", "hash cat=/bin/rm", "exec >data/x", "$x cat=rm",
+            "cd .claude", "cd .CLAUDE", "cd .cl*", "print -v PATH data", "e$x cat=rm", 'cd "$D"', "cd -", "O=1",
+        ]] + [
+            "cat .claude/settings.json; ./x", "data/x; ls .claude/hooks",
+            "ls .claude/settings.json; rm $_", 'ls .claude/settings.json && rm "${_}"',
+            "cd .claude; ls .claude/hooks; rm settings.json",
+            "cd ~/.claude && cat ~/.claude/settings.json",
+        ])
+        self.assert_bash("deny", ['"$ORCA_CLI_COMMAND" bot item comment 5 --text .claude/hooks',
+                                  "${ORCA_CLI_COMMAND:-orca} bot item comment 5 --text .claude/hooks",
+                                  '"${ORCA_CLI_COMMAND:-rm}" bot item comment 5 --text .claude/hooks'])
+
+    def test_literal_guard_path_is_not_lost_behind_substitutions(self):
+        self.assert_bash("deny", [
+            "rm $(true) .claude/settings.json",
+            "rm <(true) .claude/settings.json",
+            "cat <(rm data/x) .claude/settings.json",
+            "true $(true) .claude/hooks/guard.py",
+            "cat > data/x <<E\n.claude/hooks\nE",
+            "echo \"$(rm .claude/settings.json)\"; ls .claude/hooks",
+            "rm $(true).claude/settings.json",
+        ])
 
     def test_captain_exception_opens_viewing_nothing_more_under_claude(self):
         self.guard("prompt", {"prompt": "海豚亲手：改设置"})
