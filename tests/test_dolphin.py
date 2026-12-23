@@ -892,6 +892,46 @@ class GuardTest(InstalledHomeCase):
         command = "touch %s" % (self.home / ".claude/state/allow-turn")
         self.assertEqual(self.decision("Bash", {"command": command})[0], "deny")
 
+    def assert_bash(self, decision, commands):
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(self.decision("Bash", {"command": command})[0], decision)
+
+    def test_guard_files_can_be_viewed(self):
+        self.assert_bash("allow", [
+            "ls -d .claude/settings*",
+            "cat .claude/settings.json | head -60",
+            "cat .claude/hooks/worker_watch.py 2>/dev/null | wc -l",
+            "grep -n 'x' .claude/hooks/brief_check.py 2>&1",
+            "jq '.a' ~/.claude/settings.json >/dev/null",
+            "sed -n '1,40p' .claude/hooks/guard.py",
+            "ls .claude/hooks; git status",
+        ])
+
+    def test_guard_paths_can_be_mentioned_in_orca_text(self):
+        self.assert_bash("allow", [
+            "orca bot item comment 5 --text 'see .claude/settings.json'",
+            "orca bot item add --title 'open .claude/hooks' --done-means='allow-turn gone'",
+            '"${ORCA_CLI_COMMAND:-orca}" orchestration send --to dispatch:ctx_1 --body ".claude/hooks"',
+        ])
+
+    def test_guard_files_cannot_be_changed(self):
+        self.assert_bash("deny", [
+            "echo x > .claude/settings.json",
+            "echo x >> .claude/settings.json",
+            "cp /tmp/x .claude/settings.json",
+            "mv .claude/hooks/guard.py /tmp/g",
+            "rm .claude/settings.json",
+            "chmod 000 .claude/hooks/guard.py",
+            "sed -i '' 's/a/b/' .claude/settings.json",
+            "cat x | tee .claude/settings.json",
+            "ls .claude/hooks | xargs rm",
+            "cat .claude/settings.json | sh",
+            "python3 -c 'open(\".claude/settings.json\", \"w\")'",
+            'orca bot item comment 5 --text "$(rm .claude/settings.json)"',
+            "orca terminal send --text 'rm .claude/settings.json'",
+        ])
+
     def test_captain_exception_lasts_one_turn(self):
         target = {"file_path": "/tmp/some-project/notes.txt"}
         self.assertEqual(self.decision("Write", target)[0], "deny")

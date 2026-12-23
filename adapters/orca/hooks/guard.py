@@ -10,8 +10,9 @@ Installed to <bot home>/.claude/hooks/guard.py; the bot home is two levels up.
 The exception is armed only by a line in the captain's message that starts with
 EXCEPTION_MARKER; any other prompt (worker mail, automation wake) disarms it.
 
-The read-only check scripts installed beside this file (RUNNABLE) may be run;
-every other command that names the guard's own files is denied.
+The guard's own files may be viewed, mentioned in orca text, and their check
+scripts (RUNNABLE) run; other commands naming them are denied. This stops slips,
+not deliberate evasion.
 
 Project notes live in <project>/.dolphin/ for each project in data/projects.md.
 They are writable only while .dolphin/.gitignore ignores everything ("*"), so
@@ -38,6 +39,14 @@ IGNORE_ALL = "*\n"
 PROJECT_LINE = re.compile(r"^-[^|]+\|\s*(/[^\s|（(]+)", re.MULTILINE)
 RUNNABLE = {"brief_check.py", "done_check.py", "stow_budget.py", "worker_watch.py"}
 PYTHONS = {"python3", "python"}
+VIEWERS = {"cat", "cut", "echo", "grep", "head", "jq", "ls", "tail", "wc"}
+SED_PRINT = re.compile(r"\d+(?:,(?:\d+|\$))?p")
+TEXT_FLAGS = {"--ask", "--body", "--comment", "--description", "--done-means", "--note", "--option",
+              "--prompt", "--question", "--reason", "--subject", "--text", "--title"}
+ORCA = {"orca", "${ORCA_CLI_COMMAND:-orca}"}
+# Redirects that write no file.
+QUIET = re.compile(r"[12]?>[ \t]*/dev/null(?![\w./-])|2>&1")
+RUNS_INPUT = re.compile(r"\|&?\s*(?:\S*/)?(?:xargs|sudo|env|sh|bash|zsh|python3?|node|tee|while)\b")
 
 sys.path.insert(0, str(HOOKS_DIR))
 import brief_check  # noqa: E402  (installed beside this file)
@@ -221,6 +230,23 @@ def runs_check_script(tokens, cwd):
     return not any(GUARD_STATE.search(t) for t in args[1:])
 
 
+def views_or_mentions(tokens):
+    """True when a command naming the guard's files only shows them or quotes their path."""
+    if any("$(" in t or "`" in t or t == "$" or (set(t) <= set("()<>|&") and set(t) & set("<>")) for t in tokens):
+        return False
+    program = tokens[0]
+    if program in VIEWERS:
+        return True
+    if program == "sed":
+        return (tokens[1:2] == ["-n"] and SED_PRINT.fullmatch("".join(tokens[2:3])) is not None
+                and not any(t.startswith("-") for t in tokens[3:]))
+    # `orca terminal` types its text into a shell, so it is not a mention.
+    if program not in ORCA or tokens[1:2] == ["terminal"]:
+        return False
+    return all(before in TEXT_FLAGS or token.partition("=")[0] in TEXT_FLAGS
+               for before, token in zip(tokens, tokens[1:]) if GUARD_STATE.search(token))
+
+
 def ship_briefs(item):
     """The ship briefs filed for one item, as their texts."""
     texts = []
@@ -314,8 +340,11 @@ def check_item_done(tokens):
 
 
 def check_bash(command, cwd):
-    for tokens in simple_commands(command):
-        if not runs_check_script(tokens, cwd) and GUARD_STATE.search(" ".join(tokens)):
+    shown = QUIET.sub("", command)
+    for tokens in simple_commands(shown):
+        if runs_check_script(tokens, cwd) or not GUARD_STATE.search(" ".join(tokens)):
+            continue
+        if RUNS_INPUT.search(shown) or not views_or_mentions(tokens):
             return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。")
     for tokens in simple_commands(command):
         program = tokens[0]
