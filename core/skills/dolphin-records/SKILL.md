@@ -17,6 +17,7 @@ description: 要记下船长的偏好、授权、项目信息或学到的运营�
 | 通用的运营事实（学到的、会再用到的） | `data/learnings.md`，带层级标记（见 dolphin-stow） |
 | 只在某个场景才用到的知识 | `data/` 下或平台记忆的主题笔记，按需读取 |
 | 从记忆里退下来的条目 | `data/memory-archive.md`（只追加，醒来不读） |
+| 海豚自己不好用的地方、改动和验证情况 | `data/self-change-ledger.md`（醒来不读，规则见 dolphin-self-change） |
 | 只关于某个项目的资料：项目偏好、运营事实、报告、旧存档 | `<项目目录>/.dolphin/`，入口是它的 `README.md` |
 | 任务、决定、报告、完成存档 | 平台的事项（含评论和链接） |
 

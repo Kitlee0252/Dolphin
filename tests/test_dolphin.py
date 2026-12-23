@@ -456,7 +456,8 @@ class InstallTest(InstalledHomeCase):
         self.assertIn(str(self.home / ".claude/hooks/guard.py"), command)
         for name in ["guard.py", "brief_check.py", "done_check.py", "stow_budget.py"]:
             self.assertTrue((self.home / ".claude/hooks" / name).is_file(), name)
-        for name in ["captain.md", "grants.md", "projects.md", "coding-principles.md", "learnings.md"]:
+        for name in ["captain.md", "grants.md", "projects.md", "coding-principles.md", "learnings.md",
+                     "self-change-ledger.md"]:
             self.assertTrue((self.home / "data" / name).is_file(), name)
         self.assertEqual((self.home / "data/startup-memory-budget").read_text(encoding="utf-8"), "7500\n")
         self.assertTrue((self.home / "data/briefs").is_dir())
@@ -485,6 +486,33 @@ class InstallTest(InstalledHomeCase):
         self.assertEqual(self.install().returncode, 0)
         self.assertEqual((self.home / "data/captain.md").read_text(encoding="utf-8"), "船长的私人偏好\n")
         self.assertEqual((self.home / "data/startup-memory-budget").read_text(encoding="utf-8"), "9000\n")
+
+    def test_fresh_ledger_has_its_three_sections_and_no_entries(self):
+        text = (self.home / "data/self-change-ledger.md").read_text(encoding="utf-8")
+        self.assertEqual([line for line in text.splitlines() if line.startswith("## ")], ["## 候选", "## 已改", "## 不改"])
+        self.assertFalse([line for line in text.splitlines() if line.startswith("- ")], text)
+
+    def test_reinstall_keeps_an_existing_ledger(self):
+        ledger = self.home / "data/self-change-ledger.md"
+        self.assertTrue(ledger.is_file())
+        ledger.write_text("## 已改\n- #12 示例改动 | 未验证\n", encoding="utf-8")
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(ledger.read_text(encoding="utf-8"), "## 已改\n- #12 示例改动 | 未验证\n")
+        self.assertEqual(self.install("--check").returncode, 0)
+
+    def test_ledger_stays_out_of_the_startup_budget(self):
+        script = str(self.home / ".claude/hooks/stow_budget.py")
+        data = str(self.home / "data")
+        ledger = self.home / "data/self-change-ledger.md"
+        self.assertTrue(ledger.is_file())
+        before = run(["python3", "-I", script, "report", "--data", data])
+        self.assertEqual(before.returncode, 0, before.stderr)
+        self.assertNotIn("self-change-ledger", before.stdout)
+        self.assertEqual(run(["python3", "-I", script, "due", "--data", data]).returncode, 1)
+        ledger.write_text("x" * 90000, encoding="utf-8")
+        self.assertEqual(run(["python3", "-I", script, "report", "--data", data]).stdout, before.stdout)
+        due = run(["python3", "-I", script, "due", "--data", data])
+        self.assertEqual(due.returncode, 1, due.stdout)
 
     def test_reinstall_removes_stale_dolphin_skill_only(self):
         (self.home / "skills/dolphin-old").mkdir()
