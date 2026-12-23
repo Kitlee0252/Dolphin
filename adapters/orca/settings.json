@@ -7,7 +7,7 @@
   "hooks": {
     "SessionStart": [
       {
-        "matcher": "compact",
+        "matcher": "startup|clear|compact",
         "hooks": [
           { "type": "command", "command": "python3 -I '@HOOKS@/restore_standing.py' captain.md", "timeout": 10 },
           { "type": "command", "command": "python3 -I '@HOOKS@/restore_standing.py' grants.md", "timeout": 10 },

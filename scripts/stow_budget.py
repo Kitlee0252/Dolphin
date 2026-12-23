@@ -5,9 +5,9 @@ Usage:
   stow_budget.py report --data DIR
   stow_budget.py due --data DIR
 
-The startup memory is what Dolphin reads on every wake: captain.md, grants.md
+The startup memory is what every Dolphin chat carries in context: captain.md, grants.md
 and learnings.md in DIR, counted against the budget in DIR/startup-memory-budget
-(one positive integer and one newline). projects.md is read on every wake too and
+(one positive integer and one newline). projects.md is carried too and
 is watched for growth, but not counted, as in FirstMate. The estimate is the
 conservative local ceil(UTF-8 bytes / 3), not provider-exact accounting.
 

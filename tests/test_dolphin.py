@@ -562,25 +562,26 @@ class LeanStartTest(InstalledHomeCase):
         self.assertEqual(self.decision("Edit", {"file_path": str(local)})[0], "deny")
 
 
-class RestoreAfterCompactionTest(InstalledHomeCase):
-    """After a compaction the installed SessionStart hooks put the standing files back."""
+class StandingFilesTest(InstalledHomeCase):
+    """A chat that starts with an empty context gets the standing files from SessionStart hooks."""
 
     FILES = ["captain.md", "grants.md", "learnings.md", "projects.md"]
     CAP = 10000
+    EMPTIED = ["startup", "clear", "compact"]
 
-    def restore(self):
-        """Run every installed compact hook as Claude Code does; return each one's output."""
+    def restore(self, source="compact"):
+        """Run every installed hook matching this source as Claude Code does; return each output."""
         settings = json.loads((self.home / ".claude/settings.json").read_text(encoding="utf-8"))
-        groups = [g for g in settings["hooks"]["SessionStart"] if g["matcher"] == "compact"]
+        groups = [g for g in settings["hooks"]["SessionStart"] if source in g["matcher"].split("|")]
         outputs = []
         for hook in [h for g in groups for h in g["hooks"]]:
-            result = run(["sh", "-c", hook["command"]], stdin=json.dumps({"source": "compact"}))
+            result = run(["sh", "-c", hook["command"]], stdin=json.dumps({"source": source}))
             self.assertEqual(result.returncode, 0, result.stderr)
             outputs.append(result.stdout)
         return outputs
 
-    def output_for(self, name):
-        found = [text for text in self.restore() if "data/%s" % name in text.split("\n", 1)[0]]
+    def output_for(self, name, source="compact"):
+        found = [text for text in self.restore(source) if "data/%s" % name in text.split("\n", 1)[0]]
         self.assertEqual(len(found), 1, name)
         return found[0]
 
@@ -593,6 +594,32 @@ class RestoreAfterCompactionTest(InstalledHomeCase):
         self.assertEqual(len(self.restore()), 4)
         for name in self.FILES:
             self.assertIn("# %s\n- 虚构内容 %s\n" % (name, name), self.output_for(name))
+
+    def test_new_and_cleared_chats_get_each_file_whole(self):
+        for name in self.FILES:
+            write_file(self.home / "data" / name, "# %s\n- 虚构内容 %s\n" % (name, name))
+        for source in self.EMPTIED:
+            self.assertEqual(len(self.restore(source)), 4, source)
+            for name in self.FILES:
+                output = self.output_for(name, source)
+                self.assertIn("# %s\n- 虚构内容 %s\n" % (name, name), output)
+                self.assertNotIn("压缩", output.split("\n", 1)[0])
+
+    def test_chats_that_keep_their_history_get_nothing(self):
+        for source in ["resume", "fork"]:
+            self.assertEqual(self.restore(source), [], source)
+
+    def test_new_and_cleared_chats_hear_about_missing_unreadable_and_oversized_files(self):
+        (self.home / "data/grants.md").unlink()
+        (self.home / "data/captain.md").write_bytes(b"\xff\xfe broken")
+        write_file(self.home / "data/learnings.md", "长" * 20000 + "结尾标记\n")
+        for source in ["startup", "clear"]:
+            self.assertIn("读取失败", self.output_for("grants.md", source))
+            self.assertIn("读取失败", self.output_for("captain.md", source))
+            output = self.output_for("learnings.md", source)
+            self.assertIn("没有放全", output)
+            self.assertNotIn("结尾标记", output)
+            self.assertLessEqual(self.chars(output), self.CAP)
 
     def test_files_are_read_when_the_hook_runs(self):
         write_file(self.home / "data/grants.md", "- later edit\n")
