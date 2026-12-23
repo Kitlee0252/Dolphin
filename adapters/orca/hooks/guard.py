@@ -10,8 +10,13 @@ Installed to <bot home>/.claude/hooks/guard.py; the bot home is two levels up.
 The exception is armed only by a line in the captain's message that starts with
 EXCEPTION_MARKER; any other prompt (worker mail, automation wake) disarms it.
 
-The read-only check scripts installed beside this file (RUNNABLE) may be run;
-every other command that names the guard's own files is denied.
+A Bash command that names the guard's own files (GUARD_STATE) is denied unless
+the whole command, every part of it, is read with certainty as one of: running a
+read-only check script installed beside this file (RUNNABLE), viewing (VIEWERS,
+plus `sed -n <range>p`), or an orca command that carries the names only as text
+(ORCA_TEXT). Anything else, including any expansion or a redirect other than to
+/dev/null or another descriptor, cannot be told from a change and is denied.
+The captain's exception does not change this.
 
 Project notes live in <project>/.dolphin/ for each project in data/projects.md.
 They are writable only while .dolphin/.gitignore ignores everything ("*"), so
@@ -59,6 +64,41 @@ MUTATING = [
 GUARD_STATE = re.compile(r"\.claude/(?:state|hooks|settings)|allow-turn")
 SEPARATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
 PREFIXES = {"sudo", "env", "command", "time", "nohup", "exec"}
+
+# The only shell syntax read as certain; whatever it does not match is unknown.
+SHELL_PIECE = re.compile(r"""
+    (?P<joined>\\\n)
+  | (?P<blank>[ \t]+)
+  | (?P<separator>&&|\|\||[;|\n])
+  | (?P<redirect>(?:(?<![^ \t\n;|&])[12])?>(?:&[12]|[ \t]*/dev/null)(?![^ \t\n;|&]))
+  | '(?P<single>[^']*)'
+  | "(?P<double>(?:[^"\\$`]|\\[\s\S])*)"
+  | \\(?P<escaped>.)
+  | (?P<bare>[^ \t\n;|&<>(){}$`'"\\]+)
+""", re.VERBOSE)
+# None of these has an option that writes a file or runs a program.
+VIEWERS = {"cat", "cd", "echo", "head", "jq", "ls", "pwd", "tail", "true", "wc"}
+# grep may be ugrep, whose long options can write files and run programs.
+GREP_OPTION = re.compile(r"-[cEFGhHiIlLnoqrRsvwxz]+|-[ABCm]\d*|-e|--|--(?:include|exclude|exclude-dir|color)(?:=.*)?")
+SED_PRINT = re.compile(r"(?:\d+|\$)(?:,(?:\d+|\$))?p")
+# orca commands that only record or deliver text, and the flags that hold it.
+ORCA_TEXT = {
+    "bot item add", "bot item set", "bot item comment", "bot item done",
+    "orchestration send", "orchestration reply", "orchestration ask",
+    "orchestration task-create", "orchestration task-update",
+    "automations create", "automations edit", "worktree set",
+}
+TEXT_FLAGS = {
+    "--ask", "--body", "--comment", "--description", "--display-name", "--done-means", "--name",
+    "--note", "--option", "--prompt", "--question", "--reason", "--result", "--spec",
+    "--subject", "--task-title", "--text", "--title",
+}
+PLAIN_FLAGS = {
+    "--agent", "--bot", "--by", "--chat", "--day", "--dispatch-id", "--effort", "--expected-version",
+    "--file", "--for", "--force", "--from", "--id", "--item", "--json", "--link", "--model", "--multi",
+    "--once", "--outcome", "--priority", "--recommended", "--run", "--schedule", "--status",
+    "--task-id", "--thread-id", "--time", "--timezone", "--to", "--trigger", "--type", "--worktree",
+}
 
 
 def simple_commands(command):
@@ -221,6 +261,85 @@ def runs_check_script(tokens, cwd):
     return not any(GUARD_STATE.search(t) for t in args[1:])
 
 
+def shell_commands(command):
+    """The commands of a shell line as the shell would see their words, or None if unsure."""
+    commands, words, word, position = [], [], None, 0
+    while position < len(command):
+        piece = SHELL_PIECE.match(command, position)
+        if not piece:
+            return None
+        position = piece.end()
+        kind, text = piece.lastgroup, piece.group(piece.lastgroup)
+        if kind == "joined":
+            continue
+        if kind in ("single", "double", "escaped", "bare"):
+            # A leading glob can expand into an option, a leading # hides the rest.
+            if kind == "bare" and word is None and text[0] in "*?[#":
+                return None
+            if kind == "double":
+                text = re.sub(r'\\(["\\$`])|\\\n', r"\1", text)
+            word = (word or "") + text
+            continue
+        if word is not None:
+            words.append(word)
+            word = None
+        if kind == "separator" and words:
+            commands.append(words)
+            words = []
+    if word is not None:
+        words.append(word)
+    if words:
+        commands.append(words)
+    return commands
+
+
+def only_views(words):
+    program, args = words[0], words[1:]
+    if program in VIEWERS:
+        return True
+    if program == "grep":
+        return all(GREP_OPTION.fullmatch(a) for a in args if a.startswith("-"))
+    if program == "sed":
+        return (len(args) >= 2 and args[0] == "-n" and SED_PRINT.fullmatch(args[1]) is not None
+                and not any(a.startswith("-") for a in args[2:]))
+    return False
+
+
+def only_mentions(words):
+    """True when an orca command names the guard's files only inside its text."""
+    if words[0] != "orca":
+        return False
+    for size in (3, 2):
+        if " ".join(words[1:1 + size]) in ORCA_TEXT:
+            rest = words[1 + size:]
+            break
+    else:
+        return False
+    i = 0
+    while i < len(rest):
+        flag, has_value, _ = rest[i].partition("=")
+        if flag in TEXT_FLAGS:
+            if not has_value and i + 1 < len(rest) and not rest[i + 1].startswith("--"):
+                i += 1
+        elif (flag.startswith("--") and flag not in PLAIN_FLAGS) or GUARD_STATE.search(rest[i]):
+            return False
+        i += 1
+    return True
+
+
+def changes_nothing(command, cwd):
+    """True only when every part of the command is known to leave the guard's files alone."""
+    commands = shell_commands(command)
+    if commands is None:
+        return False
+    for words in commands:
+        script = words[2:] if words[1:2] == ["-I"] else words[1:]
+        runs_script = script[:1] and not script[0].startswith("-") and runs_check_script(words, cwd)
+        if not (runs_script or only_views(words) or only_mentions(words)):
+            return False
+    return True
+
+
 def ship_briefs(item):
     """The ship briefs filed for one item, as their texts."""
     texts = []
@@ -314,9 +433,12 @@ def check_item_done(tokens):
 
 
 def check_bash(command, cwd):
-    for tokens in simple_commands(command):
-        if not runs_check_script(tokens, cwd) and GUARD_STATE.search(" ".join(tokens)):
-            return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。")
+    names_guard = any(not runs_check_script(tokens, cwd) and GUARD_STATE.search(" ".join(tokens))
+                      for tokens in simple_commands(command))
+    if names_guard and not changes_nothing(command, cwd):
+        return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。"
+                    "只查看请单用 cat、ls、grep、head、tail、wc、jq 或 sed -n；"
+                    "只是在 orca 的文字参数里提到路径时用单引号。")
     for tokens in simple_commands(command):
         program = tokens[0]
         if program == "orca" and tokens[1:4] == ["bot", "item", "done"]:

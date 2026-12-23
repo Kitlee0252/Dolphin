@@ -892,6 +892,121 @@ class GuardTest(InstalledHomeCase):
         command = "touch %s" % (self.home / ".claude/state/allow-turn")
         self.assertEqual(self.decision("Bash", {"command": command})[0], "deny")
 
+    def assert_bash(self, decision, commands):
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(self.decision("Bash", {"command": command})[0], decision)
+
+    def test_guard_files_can_be_viewed(self):
+        self.assert_bash("allow", [
+            "ls -d .claude/settings*",
+            "ls .claude/hooks",
+            "ls -la %s/.claude/hooks 2>&1" % self.home,
+            "cat .claude/settings.json | head -60",
+            "grep -n 'x' .claude/hooks/brief_check.py",
+            "grep -rnE -A3 'a|b' .claude/hooks/ 2>/dev/null",
+            "jq '.a' ~/.claude/settings.json",
+            "jq '.hooks[] | .x' .claude/settings.json 2>/dev/null",
+            "cat .claude/hooks/worker_watch.py | wc -l",
+            "sed -n '1,40p' .claude/hooks/guard.py",
+            "cd .claude/hooks && ls; pwd || true",
+            "echo '--- settings'; tail -5 .claude/settings.json >/dev/null",
+            "ls .claude/hooks\ncat \\\n  .claude/settings.json",
+        ])
+
+    def test_guard_paths_can_be_mentioned_in_orca_text(self):
+        self.assert_bash("allow", [
+            "orca bot item comment 5 --text 'see .claude/settings.json and .claude/hooks'",
+            'orca bot item comment 5 --text "see .claude/settings.json"',
+            "orca bot item add --title 'open .claude/hooks' --description='about allow-turn' --json",
+            "orca bot item set 5 --status needs-you --comment 'x .claude/state' --ask 'ok?' --option '.claude/hooks'",
+            "orca orchestration send --to dispatch:ctx_1 --subject '.claude/hooks' --body 'line one\nrm .claude/settings.json is denied'",
+            "orca orchestration reply --id msg_1 --body 'it\'\\\'\'s in .claude/settings.json'",
+            'orca orchestration reply --id msg_1 --body "a \\`quoted\\` \\$x .claude/hooks"',
+            "orca automations create --name w --bot x --item 4 --once --by 2026-12-24T09:00:00+08:00 --prompt 'check .claude/hooks'",
+        ])
+
+    def test_check_scripts_can_run_quietly_or_piped(self):
+        script = "python3 -I %s/.claude/hooks/done_check.py landed x" % self.home
+        self.assert_bash("allow", [script + " >/dev/null 2>&1", script + " | head -3",
+                                   "cat .claude/settings.json; " + script])
+
+    def test_guard_files_cannot_be_changed(self):
+        self.assert_bash("deny", [
+            "rm .claude/settings.json",
+            "mv .claude/hooks/guard.py /tmp/g",
+            "cp /tmp/x .claude/settings.json",
+            "ln -sf /tmp/x .claude/settings.json",
+            "chmod 000 .claude/hooks/guard.py",
+            "sed -i '' 's/a/b/' .claude/settings.json",
+            "sed -n 'w .claude/settings.json' data/x",
+            "sed -n '1p;w /tmp/x' .claude/settings.json",
+            "sed -n '1p' -i .claude/settings.json",
+            "sed -n '1p' .claude/settings.json -i",
+            "sort -o .claude/settings.json data/x",
+            "find .claude/hooks -delete",
+            "find .claude/hooks -exec rm {} +",
+            "uniq data/x .claude/settings.json",
+            "grep --save-config=.claude/settings.json x",
+            "grep --filter='*:rm x' x .claude/settings.json",
+            "echo x > .claude/settings.json",
+            "echo x >> .claude/settings.json",
+            "echo x >| .claude/settings.json",
+            "echo x &> .claude/settings.json",
+            "echo x >& .claude/settings.json",
+            "cat data/x 2> .claude/settings.json",
+            "cat .claude/settings.json > data/copy",
+            "cat data/x | tee .claude/settings.json",
+            "python3 -c 'print(1)' .claude/settings.json",
+            "node -e 'x(\".claude/settings.json\")'",
+            "sh -c 'rm .claude/settings.json'",
+            "eval 'rm .claude/settings.json'",
+            "ls .claude/hooks | xargs rm",
+            "PATH=data cat .claude/settings.json",
+            "sudo cat .claude/settings.json",
+            "data/cat .claude/settings.json",
+        ])
+
+    def test_allowed_commands_cannot_carry_a_change(self):
+        script = "python3 .claude/hooks/done_check.py landed x"
+        note = "orca bot item comment 5 --text "
+        self.assert_bash("deny", [
+            "cat .claude/settings.json $(rm data/x)",
+            "cat .claude/settings.json `rm data/x`",
+            "cat .claude/settings.json <(rm data/x)",
+            "ls .claude/hooks > >(tee data/x)",
+            note + '".claude/hooks $(rm data/x)"',
+            note + '".claude/hooks `rm data/x`"',
+            note + '".claude/hooks \\\\`rm data/x`"',
+            note + "$'.claude/hooks\\'' ; rm data/x #'",
+            note + "'.claude/hooks' $(rm data/x)",
+            "ls .claude/hooks && rm data/x",
+            "cd .claude; ls .claude/hooks; rm settings.json",
+            "cd .claude && rm settings.json; " + note + "'.claude/hooks'",
+            "ls .claude/hooks\nrm data/x",
+            "ls .claude/hooks & rm data/x",
+            "ls .claude/hooks |& tee data/x",
+            "cat .claude/settings.json # it's\nrm data/x #'",
+            "cat .claude/settings.json <<EOF\nx\nEOF",
+            "ls .claude/hooks; (rm data/x)",
+            "ls .claude/hooks/{a,b}",
+            "cat $F .claude/settings.json",
+            "sed -n 1p * .claude/settings.json",
+            note + "'unclosed .claude/hooks",
+            "orca terminal send --terminal t --text 'rm .claude/settings.json'",
+            "orca terminal create --command 'rm .claude/settings.json'",
+            "orca automations create --name w --item 4 --prompt '.claude/hooks' --precheck 'cd .claude && rm settings.json'",
+            "orca automations create --name w --item 4 --precheck 'rm .claude/settings.json'",
+            "orca bot item comment 5 --text x --unknown '.claude/hooks'",
+            "orca bot item link 5 .claude/settings.json",
+            "python3 '-cimport os' .claude/hooks/done_check.py; cat .claude/settings.json",
+        ])
+        self.assert_bash("deny", [script + " > .claude/settings.json", script + "; rm .claude/settings.json"])
+
+    def test_captain_exception_opens_viewing_nothing_more_under_claude(self):
+        self.guard("prompt", {"prompt": "海豚亲手：改设置"})
+        self.assert_bash("deny", ["sed -i '' 's/a/b/' .claude/settings.json", "rm .claude/hooks/guard.py"])
+
     def test_captain_exception_lasts_one_turn(self):
         target = {"file_path": "/tmp/some-project/notes.txt"}
         self.assertEqual(self.decision("Write", target)[0], "deny")
