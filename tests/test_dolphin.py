@@ -836,7 +836,8 @@ class WatchOrca:
     def worker(self, dispatch_id, *, task_id="task_1", run_id="run_1", worker_state="ready",
                dispatch_status="dispatched", terminal_state="active", outcome="in_progress",
                liveness="live", resource_state="owned", attention=None, updated_at=None,
-               last_observed_at=None, last_error=None, completed_at=None, detail="input_accepted"):
+               last_observed_at=None, last_error=None, completed_at=None, detail="input_accepted",
+               handed_on_to=None):
         proj = {
             "dispatchId": dispatch_id,
             "taskId": task_id,
@@ -865,6 +866,7 @@ class WatchOrca:
             "worker": {"dispatchId": dispatch_id, "state": worker_state, "stage": detail,
                        "updatedAt": updated_at, "lastError": last_error},
             "projection": proj,
+            "handedOnTo": handed_on_to,
             "observation": {"status": "live" if liveness == "live" else "missing"},
         }
         self.save()
@@ -994,6 +996,52 @@ class WorkerWatchTest(InstalledHomeCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("ctx_fail_unread", result.stdout)
         self.assertNotIn("ctx_fail_read", result.stdout)
+
+    def test_failed_handed_on_dispatch_is_skipped_but_unhanded_and_silent_successor_stay_due(self):
+        # Match real Orca --full payloads: worker-list omits handedOnTo; worker-show includes it.
+        self.orca.worker("ctx_handed", worker_state="failed", dispatch_status="failed",
+                         terminal_state=None, outcome="failed", liveness="exited",
+                         resource_state="transferred", attention=["failure"],
+                         updated_at=iso_ago(1200), detail="settled", handed_on_to="ctx_successor_ok")
+        self.orca.worker("ctx_successor_ok", worker_state="succeeded", dispatch_status="completed",
+                         terminal_state="released", outcome="succeeded", liveness="exited",
+                         resource_state="released", updated_at=iso_ago(1200), detail="settled")
+        self.orca.message("msg_handed_esc", "escalation", created_at=iso_ago(1200), read=0,
+                          payload={"dispatchId": "ctx_handed", "stopReason": "lost"})
+        self.assertEqual(self.watch("due").returncode, 1)
+        clean_report = self.watch("report")
+        self.assertEqual(clean_report.returncode, 0, clean_report.stderr)
+        self.assertNotIn("ctx_handed", clean_report.stdout)
+
+        # Failed, stage=settled, resource.state=transferred, but NOT handed on -> must still wake.
+        self.orca.worker("ctx_failed_no_handoff", worker_state="failed", dispatch_status="failed",
+                         terminal_state=None, outcome="failed", liveness="exited",
+                         resource_state="transferred", attention=["failure"],
+                         updated_at=iso_ago(1200), detail="settled", handed_on_to=None)
+        # Handed on to a successor that itself stops silently -> skip predecessor, wake on successor.
+        self.orca.worker("ctx_handed_silent", worker_state="failed", dispatch_status="failed",
+                         terminal_state=None, outcome="failed", liveness="exited",
+                         resource_state="transferred", attention=["failure"],
+                         updated_at=iso_ago(1200), detail="settled", handed_on_to="ctx_successor_silent")
+        self.orca.worker("ctx_successor_silent", worker_state="ready", dispatch_status="dispatched",
+                         terminal_state="active", outcome="in_progress", liveness="exited",
+                         resource_state="owned", attention=["interruption"],
+                         updated_at=iso_ago(1200), detail="process_exited")
+        # Unread worker_done stays due even for a handed-on failed dispatch.
+        self.orca.message("msg_handed_done", "worker_done", from_handle="dispatch:ctx_handed",
+                          to_handle="run:run_1", created_at=iso_ago(1200), read=0,
+                          payload={"dispatchId": "ctx_handed", "outcome": "failed"})
+
+        for mode in ("due", "report"):
+            res = self.watch(mode)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("ctx_failed_no_handoff", res.stdout)
+            self.assertIn("ctx_successor_silent", res.stdout)
+            self.assertIn("msg_handed_done", res.stdout)
+            self.assertNotIn("msg_handed_esc", res.stdout)
+            self.assertNotIn("ctx_handed_silent", res.stdout)
+            self.assertNotIn("ctx_successor_ok", res.stdout)
+            self.assertNotIn("dispatch ctx_handed (", res.stdout)
 
     def test_unread_stop_escalation_resolved_when_worker_live_again_but_approval_stays_due(self):
         self.orca.worker("ctx_resumed", liveness="live", updated_at=iso_ago(10))
