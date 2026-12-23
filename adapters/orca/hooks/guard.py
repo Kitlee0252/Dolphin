@@ -31,6 +31,8 @@ EXCEPTION_MARKER = "海豚亲手"
 WRITABLE = [HOME / "data", HOME / "memory", HOME / "MEMORY.md"]
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 DOD_FILE = HOME / "skills" / "dolphin-dispatch" / "definition-of-done.md"
+LEDGER = HOME / "data" / "self-change-ledger.md"
+SELF_PROJECT = re.compile(r"dolphin(?![\w-])", re.IGNORECASE)
 NOTES_DIR = ".dolphin"
 IGNORE_ALL = "*\n"
 PROJECT_LINE = re.compile(r"^-[^|]+\|\s*(/[^\s|（(]+)", re.MULTILINE)
@@ -229,6 +231,19 @@ def ship_briefs(item):
     return texts
 
 
+def changes_dolphin(brief):
+    project = brief_check.field(brief_check.sections(brief).get("Dolphin spec", ""), "Project")
+    return SELF_PROJECT.match(project or "") is not None
+
+
+def ledger_lists_change(item):
+    """True when the ledger's section of landed self-changes names the item."""
+    if not LEDGER.is_file():
+        return False
+    changed = brief_check.sections(LEDGER.read_text(encoding="utf-8")).get("已改", "")
+    return re.search(r"#%s(?!\d)" % re.escape(item), changed) is not None
+
+
 class OrcaReadError(Exception):
     pass
 
@@ -284,6 +299,9 @@ def check_item_done(tokens):
         problems = done_check.check_landed(claims[-1])[0]
         if problems:
             return "守卫：落地核实没通过，事项不关闭。\n- " + "\n- ".join(problems)
+        if any(changes_dolphin(text) for text in briefs) and not ledger_lists_change(item):
+            return ("守卫：改动海豚自己的事项关闭前，先在 data/self-change-ledger.md 的「已改」一节记一行，"
+                    "写上 #%s，标为未验证（见 dolphin-self-change）。" % item)
     try:
         left = leftover_worktrees(item)
     except OrcaReadError as error:

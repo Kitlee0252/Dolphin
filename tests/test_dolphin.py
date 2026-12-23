@@ -650,6 +650,37 @@ class GuardTest(InstalledHomeCase):
         gh.answer(pr(state="MERGED"))
         self.assertEqual(self.decision("Bash", done, env=env)[0], "allow")
 
+    def close_landed_ship_item(self, project):
+        """The guard's decision on closing item 12, landed and clean, for one Project."""
+        gh = StubGh(self.tmp)
+        gh.answer(pr(state="MERGED"))
+        self.close_env = StubOrca(self.tmp).env(gh.env())
+        self.write_brief(GOOD_SHIP.replace("Project: example-site", "Project: " + project)
+                         + "\nLanded: https://github.com/example/site/pull/7\n")
+        return self.decision("Bash", {"command": "orca bot item done 12"}, env=self.close_env)
+
+    def test_landed_self_change_closes_only_once_the_ledger_lists_it(self):
+        ledger = self.home / "data/self-change-ledger.md"
+        decision, reason = self.close_landed_ship_item("Dolphin")
+        self.assertEqual(decision, "deny")
+        self.assertIn("self-change-ledger.md", reason)
+        done = {"command": "orca bot item done 12"}
+        for text in ["## 候选\n- 2026-01-02 #12 示例问题\n## 已改\n## 不改\n",
+                     "## 候选\n## 已改\n- #123 示例改动 | 未验证\n## 不改\n"]:
+            ledger.write_text(text, encoding="utf-8")
+            self.assertEqual(self.decision("Bash", done, env=self.close_env)[0], "deny", text)
+        ledger.write_text("## 候选\n## 已改\n- #12 示例改动 | 未验证\n## 不改\n", encoding="utf-8")
+        self.assertEqual(self.decision("Bash", done, env=self.close_env)[0], "allow")
+
+    def test_missing_ledger_keeps_a_self_change_open(self):
+        (self.home / "data/self-change-ledger.md").unlink()
+        decision, reason = self.close_landed_ship_item("Dolphin（海豚）")
+        self.assertEqual(decision, "deny")
+        self.assertIn("self-change-ledger.md", reason)
+
+    def test_other_projects_close_without_a_ledger_entry(self):
+        self.assertEqual(self.close_landed_ship_item("dolphin-site")[0], "allow")
+
     def test_ship_item_cannot_be_force_closed(self):
         gh = StubGh(self.tmp)
         gh.answer(pr(state="MERGED"))

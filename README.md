@@ -67,7 +67,7 @@ orca automations create --name 'Dolphin worker watch' --bot <海豚的名字> --
 - 海豚只能写自己家目录的 `data/`、`memory/`、`MEMORY.md`，以及已登记项目的 `.dolphin/`（先要有只含 `*` 的 `.dolphin/.gitignore`）；项目文件、`SOUL.md`、`skills/`、`.claude/` 一律拒绝。
 - 海豚不亲手跑会改动仓库或线上的命令（git 提交推送合并、gh 改动、包管理、部署）；读命令照常。
 - 派 worker 必须挂事项、用任务书文件，任务书要通过 `brief_check`；ship 代码任务书必须原样带上船长的编码原则，以及与交付方式对应的完成定义（`definition-of-done.md` 的那一节）。
-- ship 事项关闭（`orca bot item done`）前，任务书里的 `Landed:` 行要通过 `done_check landed`；ship 事项不许强制关闭。
+- ship 事项关闭（`orca bot item done`）前，任务书里的 `Landed:` 行要通过 `done_check landed`；ship 事项不许强制关闭。改动海豚自己的（任务书写 `Project: Dolphin`），还要先在 `data/self-change-ledger.md` 的"已改"里记上这个事项号。
 - 任何事项关闭前，它的 worker 新建的工作区都要已经删掉（`orca worktree rm`，窗口随之关闭）；读不到 worker 记录按失败处理。强制删除工作区（`--force`）要船长的话。
 - 海豚可以运行装在 `.claude/hooks/` 里的核对脚本（brief_check、done_check、stow_budget、worker_watch），但不能改它们或守卫的任何文件。
 - 一次性等待必须挂在事项上。
