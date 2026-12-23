@@ -73,7 +73,7 @@ orca automations create --name 'Dolphin worker watch' --bot <海豚的名字> --
 
 ## 机制强制的部分
 
-压缩之后，`data/captain.md`、`data/grants.md`、`data/learnings.md`、`data/projects.md` 由 `adapters/orca/hooks/restore_standing.py` 重新放进上下文；读不到会明说，单个文件超出钩子的 10,000 字符上限时只放开头并明说要读全文。
+新开、清空和压缩后的对话里，`data/captain.md`、`data/grants.md`、`data/learnings.md`、`data/projects.md` 由 `adapters/orca/hooks/restore_standing.py` 放进上下文（续上旧对话时历史里已有，不再放）；读不到会明说，单个文件超出钩子的 10,000 字符上限时只放开头并明说要读全文。
 
 必须每次都发生的事不靠海豚记得，由 `adapters/orca/hooks/guard.py` 在海豚自己的会话里强制：
 
