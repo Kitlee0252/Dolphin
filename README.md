@@ -82,7 +82,7 @@ orca automations create --name 'Dolphin worker watch' --bot <海豚的名字> --
 - 派 worker 必须挂事项、用任务书文件，任务书要通过 `brief_check`；ship 代码任务书必须原样带上船长的编码原则，以及与交付方式对应的完成定义（`definition-of-done.md` 的那一节）。
 - ship 事项关闭（`orca bot item done`）前，任务书里的 `Landed:` 行要通过 `done_check landed`；ship 事项不许强制关闭。改动海豚自己的（任务书写 `Project: Dolphin`），还要先在 `data/self-change-ledger.md` 的"已改"里记上这个事项号。
 - 任何事项关闭前，它的 worker 新建的工作区都要已经删掉（`orca worktree rm`，窗口随之关闭）；读不到 worker 记录按失败处理。强制删除工作区（`--force`）要船长的话。
-- 海豚可以查看守卫和设置文件、在 orca 的消息与记录文字里提到它们的路径、运行装在 `.claude/hooks/` 里的核对脚本（brief_check、done_check、stow_budget、worker_watch），但不能改它们。单纯运行核对脚本不算提到这些路径，旁边有循环、赋值、`$(…)` 都照常；别处提到时，命令按 `;`、`&&`、`||`、`|`、换行分段：提到这些路径的那一段必须确定是查看（`cat`、`ls`、`grep`、`head`、`tail`、`wc`、`jq`、`cut`、`tr`、`sed -n 行号p`、不带输出参数的 `sort` 等）、核对脚本或只带文字的 orca 命令，接它管道输出的只能是纯文本过滤；其他段照常按其余规则判断。分段分不清（子 shell、heredoc、反引号等），或别的段可能改变它的行为（`alias`、`eval`、`source`、变量赋值、循环、`cd` 进 `.claude`、按文件路径直接运行程序等），整条拒绝。
+- 海豚可以运行装在 `.claude/hooks/` 里的核对脚本（brief_check、done_check、stow_budget、worker_watch），也可以查看守卫和设置文件、在 orca 的文字参数里提到它们的路径，但不能改它们或守卫的任何文件。这一条只拦明显的误操作，不防刻意绕过。
 - 一次性等待必须挂在事项上。
 - 船长当场的例外：船长消息里有一行以"海豚亲手"开头，这一轮放行；一轮结束即失效，守卫自己的文件始终不放行。
 
