@@ -918,6 +918,16 @@ class GuardTest(InstalledHomeCase):
                 with self.subTest(command=form % arguments):
                     self.assertEqual(self.decision("Bash", {"command": form % arguments}, env=orca.env()), plain)
 
+    def test_asking_orca_for_help_is_not_judged(self):
+        self.assert_bash("allow", [
+            "orca orchestration worker-start --help",
+            '"${ORCA_CLI_COMMAND:-orca}" orchestration worker-start --help',
+        ])
+        self.assert_bash("deny", [
+            "orca orchestration worker-start --item 12 --agent claude",
+            "orca orchestration worker-start --help; orca orchestration worker-start --item 12 --agent claude",
+        ])
+
     def test_guard_state_cannot_be_touched_from_bash(self):
         command = "touch %s" % (self.home / ".claude/state/allow-turn")
         self.assertEqual(self.decision("Bash", {"command": command})[0], "deny")

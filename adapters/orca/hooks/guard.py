@@ -355,6 +355,8 @@ def check_bash(command, cwd):
             return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。")
     for tokens in simple_commands(command):
         program = tokens[0]
+        if program == "orca" and "--help" in tokens:
+            continue
         if program == "orca" and tokens[1:4] == ["bot", "item", "done"]:
             reason = check_item_done(tokens)
             if reason:
