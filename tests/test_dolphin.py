@@ -1065,6 +1065,32 @@ class GuardTest(InstalledHomeCase):
             "rm $(true).claude/settings.json",
         ])
 
+    def test_check_script_runs_do_not_count_as_naming_guard_files(self):
+        script = "python3 -I .claude/hooks/done_check.py landed"
+        url = "https://github.com/o/r/pull/"
+        self.assert_bash("allow", [
+            "U=%s1; %s \"$U\"" % (url, script),
+            "R=o/r %s %s1; echo done" % (script, url),
+            "%s %s1; for n in 1 2; do echo $n; done" % (script, url),
+            "%s \"$(gh pr view 1 --json url -q .url)\"; echo \"$(date)\"" % script,
+            "out=$(%s %s1 2>&1); echo \"$out\"" % (script, url),
+            "%s %s1; ./tools/smoke.sh" % (script, url),
+            "cat > data/x <<E\nnote\nE\n%s %s1" % (script, url),
+            "python3 -I \"%s/.claude/hooks/stow_budget.py\" report --data data; x=$(date)" % self.home,
+        ])
+        self.assert_bash("deny", [
+            # A run inside a loop body or condition is denied by main too.
+            "for n in 1 2; do %s $n; done" % script,
+            "if %s x; then ls; fi" % script,
+            "for n in 1; do %s $n; rm .claude/settings.json; done" % script,
+            "X=1; %s x > .claude/settings.json" % script,
+            "%s \"$(rm .claude/settings.json)\"" % script,
+            "%s x; cat .claude/settings.json; ./x" % script,
+            "rm $(true) python3 .claude/hooks/done_check.py",
+            "python3 -I .claude/hooks/guard.py stop; x=$(date)",
+            "x=$(date); python3 -I .claude/hooks/done_check.py.bak/../guard.py",
+        ])
+
     def test_captain_exception_opens_viewing_nothing_more_under_claude(self):
         self.guard("prompt", {"prompt": "海豚亲手：改设置"})
         self.assert_bash("deny", ["sed -i '' 's/a/b/' .claude/settings.json", "rm .claude/hooks/guard.py"])

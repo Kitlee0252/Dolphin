@@ -10,8 +10,8 @@ Installed to <bot home>/.claude/hooks/guard.py; the bot home is two levels up.
 The exception is armed only by a line in the captain's message that starts with
 EXCEPTION_MARKER; any other prompt (worker mail, automation wake) disarms it.
 
-A Bash command that names the guard's own files (GUARD_STATE) is split at
-; && || | and newlines. Each part that names them must be read with certainty as
+A Bash command that names the guard's own files (GUARD_STATE), other than as
+the script of a plain check script run, is split at ; && || | and newlines. Each part that names them must be read with certainty as
 viewing (VIEWERS, grep, sed -n <range>p, sort without an output option), a run
 of a read-only check script installed beside this file (RUNNABLE), or an orca
 command that carries the names only as text (ORCA_TEXT); so must every command
@@ -47,6 +47,10 @@ IGNORE_ALL = "*\n"
 PROJECT_LINE = re.compile(r"^-[^|]+\|\s*(/[^\s|（(]+)", re.MULTILINE)
 RUNNABLE = {"brief_check.py", "done_check.py", "stow_budget.py", "worker_watch.py"}
 PYTHONS = {"python3", "python"}
+# `python3 [-I] <script>.py` standing where a command starts.
+SCRIPT_RUN = re.compile(
+    r"(?P<lead>(?:^|[;|&(\n])[ \t]*(?:[A-Za-z_]\w*=[^\s;|&]*[ \t]+)*)"
+    r"(?P<python>python3?)(?:[ \t]+-I)?[ \t]+(?P<quote>[\"']?)(?P<script>[^\s\"';|&<>()]+\.py)(?P=quote)(?![^\s;|&<>()])")
 
 sys.path.insert(0, str(HOOKS_DIR))
 import brief_check  # noqa: E402  (installed beside this file)
@@ -429,6 +433,24 @@ def leaves_guard_alone(command, cwd):
     return True
 
 
+def without_check_runs(command, cwd):
+    """The command's text minus each check script run, whose own path changes nothing."""
+    def drop(run):
+        if runs_check_script([run["python"], run["script"]], cwd):
+            return run["lead"]
+        return run[0]
+    return SCRIPT_RUN.sub(drop, command)
+
+
+def names_guard_state(command, cwd):
+    """True when the command names the guard's files other than to run a check script."""
+    # Both readings: the text keeps a path that splitting loses behind a
+    # substitution or heredoc; the split commands join one that quotes break up.
+    return bool(GUARD_STATE.search(without_check_runs(command, cwd))) or any(
+        GUARD_STATE.search(" ".join(tokens)) for tokens in simple_commands(command)
+        if not runs_check_script(tokens, cwd))
+
+
 def ship_briefs(item):
     """The ship briefs filed for one item, as their texts."""
     texts = []
@@ -522,12 +544,7 @@ def check_item_done(tokens):
 
 
 def check_bash(command, cwd):
-    # The literal text too: splitting into simple commands loses a path that
-    # follows a substitution or heredoc.
-    names_guard = GUARD_STATE.search(command) or any(
-        GUARD_STATE.search(" ".join(tokens)) for tokens in simple_commands(command)
-        if not runs_check_script(tokens, cwd))
-    if names_guard and not leaves_guard_alone(command, cwd):
+    if names_guard_state(command, cwd) and not leaves_guard_alone(command, cwd):
         return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。"
                     "只查看就让提到这些路径的那一段单用 cat、ls、grep、head、tail、wc、jq 或 sed -n，"
                     "不带变量、重定向、循环，也不先 cd 进 .claude；只是在 orca 的文字参数里提到时用单引号。")
