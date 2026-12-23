@@ -43,7 +43,7 @@ VIEWERS = {"cat", "cut", "echo", "grep", "head", "jq", "ls", "tail", "wc"}
 SED_PRINT = re.compile(r"\d+(?:,(?:\d+|\$))?p")
 TEXT_FLAGS = {"--ask", "--body", "--comment", "--description", "--done-means", "--note", "--option",
               "--prompt", "--question", "--reason", "--subject", "--text", "--title"}
-ORCA = {"orca", "${ORCA_CLI_COMMAND:-orca}"}
+ORCA_DEFAULT = "${ORCA_CLI_COMMAND:-orca}"
 # Redirects that write no file.
 QUIET = re.compile(r"[12]?>[ \t]*/dev/null(?![\w./-])|2>&1")
 RUNS_INPUT = re.compile(r"\|&?\s*(?:\S*/)?(?:xargs|sudo|env|sh|bash|zsh|python3?|node|tee|while)\b")
@@ -71,7 +71,10 @@ PREFIXES = {"sudo", "env", "command", "time", "nohup", "exec"}
 
 
 def simple_commands(command):
-    """Split a shell command line into simple commands, each a token list."""
+    """Split a shell command line into simple commands, each a token list.
+
+    ORCA_DEFAULT, or a variable set to it earlier in the command, becomes plain orca.
+    """
     result = []
     for line in command.splitlines():
         lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
@@ -91,11 +94,15 @@ def simple_commands(command):
         if current:
             result.append(current)
     cleaned = []
+    orca_words = {ORCA_DEFAULT}
     for tokens in result:
         while tokens and (tokens[0] in PREFIXES or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0])):
+            name, _, value = tokens[0].partition("=")
+            if value in orca_words:
+                orca_words.add("$" + name)
             tokens = tokens[1:]
         if tokens:
-            tokens = [Path(tokens[0]).name] + tokens[1:]
+            tokens = ["orca" if tokens[0] in orca_words else Path(tokens[0]).name] + tokens[1:]
             cleaned.append(tokens)
     return cleaned
 
@@ -241,7 +248,7 @@ def views_or_mentions(tokens):
         return (tokens[1:2] == ["-n"] and SED_PRINT.fullmatch("".join(tokens[2:3])) is not None
                 and not any(t.startswith("-") for t in tokens[3:]))
     # `orca terminal` types its text into a shell, so it is not a mention.
-    if program not in ORCA or tokens[1:2] == ["terminal"]:
+    if program != "orca" or tokens[1:2] == ["terminal"]:
         return False
     return all(before in TEXT_FLAGS or token.partition("=")[0] in TEXT_FLAGS
                for before, token in zip(tokens, tokens[1:]) if GUARD_STATE.search(token))
@@ -348,6 +355,8 @@ def check_bash(command, cwd):
             return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。")
     for tokens in simple_commands(command):
         program = tokens[0]
+        if program == "orca" and "--help" in tokens:
+            continue
         if program == "orca" and tokens[1:4] == ["bot", "item", "done"]:
             reason = check_item_done(tokens)
             if reason:
