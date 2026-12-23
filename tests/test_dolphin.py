@@ -456,7 +456,8 @@ class InstallTest(InstalledHomeCase):
         self.assertIn(str(self.home / ".claude/hooks/guard.py"), command)
         for name in ["guard.py", "brief_check.py", "done_check.py", "stow_budget.py"]:
             self.assertTrue((self.home / ".claude/hooks" / name).is_file(), name)
-        for name in ["captain.md", "grants.md", "projects.md", "coding-principles.md", "learnings.md"]:
+        for name in ["captain.md", "grants.md", "projects.md", "coding-principles.md", "learnings.md",
+                     "self-change-ledger.md"]:
             self.assertTrue((self.home / "data" / name).is_file(), name)
         self.assertEqual((self.home / "data/startup-memory-budget").read_text(encoding="utf-8"), "7500\n")
         self.assertTrue((self.home / "data/briefs").is_dir())
@@ -485,6 +486,33 @@ class InstallTest(InstalledHomeCase):
         self.assertEqual(self.install().returncode, 0)
         self.assertEqual((self.home / "data/captain.md").read_text(encoding="utf-8"), "船长的私人偏好\n")
         self.assertEqual((self.home / "data/startup-memory-budget").read_text(encoding="utf-8"), "9000\n")
+
+    def test_fresh_ledger_has_its_three_sections_and_no_entries(self):
+        text = (self.home / "data/self-change-ledger.md").read_text(encoding="utf-8")
+        self.assertEqual([line for line in text.splitlines() if line.startswith("## ")], ["## 候选", "## 已改", "## 不改"])
+        self.assertFalse([line for line in text.splitlines() if line.startswith("- ")], text)
+
+    def test_reinstall_keeps_an_existing_ledger(self):
+        ledger = self.home / "data/self-change-ledger.md"
+        self.assertTrue(ledger.is_file())
+        ledger.write_text("## 已改\n- #12 示例改动 | 未验证\n", encoding="utf-8")
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(ledger.read_text(encoding="utf-8"), "## 已改\n- #12 示例改动 | 未验证\n")
+        self.assertEqual(self.install("--check").returncode, 0)
+
+    def test_ledger_stays_out_of_the_startup_budget(self):
+        script = str(self.home / ".claude/hooks/stow_budget.py")
+        data = str(self.home / "data")
+        ledger = self.home / "data/self-change-ledger.md"
+        self.assertTrue(ledger.is_file())
+        before = run(["python3", "-I", script, "report", "--data", data])
+        self.assertEqual(before.returncode, 0, before.stderr)
+        self.assertNotIn("self-change-ledger", before.stdout)
+        self.assertEqual(run(["python3", "-I", script, "due", "--data", data]).returncode, 1)
+        ledger.write_text("x" * 90000, encoding="utf-8")
+        self.assertEqual(run(["python3", "-I", script, "report", "--data", data]).stdout, before.stdout)
+        due = run(["python3", "-I", script, "due", "--data", data])
+        self.assertEqual(due.returncode, 1, due.stdout)
 
     def test_reinstall_removes_stale_dolphin_skill_only(self):
         (self.home / "skills/dolphin-old").mkdir()
@@ -621,6 +649,37 @@ class GuardTest(InstalledHomeCase):
         self.assertIn("CLOSED", reason)
         gh.answer(pr(state="MERGED"))
         self.assertEqual(self.decision("Bash", done, env=env)[0], "allow")
+
+    def close_landed_ship_item(self, project):
+        """The guard's decision on closing item 12, landed and clean, for one Project."""
+        gh = StubGh(self.tmp)
+        gh.answer(pr(state="MERGED"))
+        self.close_env = StubOrca(self.tmp).env(gh.env())
+        self.write_brief(GOOD_SHIP.replace("Project: example-site", "Project: " + project)
+                         + "\nLanded: https://github.com/example/site/pull/7\n")
+        return self.decision("Bash", {"command": "orca bot item done 12"}, env=self.close_env)
+
+    def test_landed_self_change_closes_only_once_the_ledger_lists_it(self):
+        ledger = self.home / "data/self-change-ledger.md"
+        decision, reason = self.close_landed_ship_item("Dolphin")
+        self.assertEqual(decision, "deny")
+        self.assertIn("self-change-ledger.md", reason)
+        done = {"command": "orca bot item done 12"}
+        for text in ["## 候选\n- 2026-01-02 #12 示例问题\n## 已改\n## 不改\n",
+                     "## 候选\n## 已改\n- #123 示例改动 | 未验证\n## 不改\n"]:
+            ledger.write_text(text, encoding="utf-8")
+            self.assertEqual(self.decision("Bash", done, env=self.close_env)[0], "deny", text)
+        ledger.write_text("## 候选\n## 已改\n- #12 示例改动 | 未验证\n## 不改\n", encoding="utf-8")
+        self.assertEqual(self.decision("Bash", done, env=self.close_env)[0], "allow")
+
+    def test_missing_ledger_keeps_a_self_change_open(self):
+        (self.home / "data/self-change-ledger.md").unlink()
+        decision, reason = self.close_landed_ship_item("Dolphin（海豚）")
+        self.assertEqual(decision, "deny")
+        self.assertIn("self-change-ledger.md", reason)
+
+    def test_other_projects_close_without_a_ledger_entry(self):
+        self.assertEqual(self.close_landed_ship_item("dolphin-site")[0], "allow")
 
     def test_ship_item_cannot_be_force_closed(self):
         gh = StubGh(self.tmp)
