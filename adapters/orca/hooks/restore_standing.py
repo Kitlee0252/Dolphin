@@ -7,6 +7,8 @@ Installed to <bot home>/.claude/hooks/; the bot home is two levels up.
 
 Claude Code replaces a hook output over 10,000 characters with a short preview that
 Claude is not asked to open, so a file that does not fit is cut here, and says so first.
+Codex cuts at about 2,500 tokens unless the handler says otherwise; .codex/hooks.json
+sets additionalContextLimit 0, so the cap here is the only one there too.
 """
 import sys
 from pathlib import Path
@@ -29,7 +31,7 @@ def restored(name):
         return header + "读取失败（%s），内容没有放进来：先查明原因，不要当它是空的。\n" % type(error).__name__
     if length(header + text) <= CAP:
         return header + text
-    header += "这个文件超出单条钩子上限，下面没有放全：行动前先用 Read 读完 %s，并告诉船长它需要瘦身。\n" % path
+    header += "这个文件超出单条钩子上限，下面没有放全：行动前先把 %s 读完，并告诉船长它需要瘦身。\n" % path
     room = CAP - length(header)
     return header + text.encode("utf-16-le")[:room * 2].decode("utf-16-le", errors="ignore")
 

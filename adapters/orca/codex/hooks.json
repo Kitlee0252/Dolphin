@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact",
+        "hooks": [
+          { "type": "command", "command": "python3 -I '@HOOKS@/restore_standing.py' captain.md", "timeout": 10, "additionalContextLimit": 0 },
+          { "type": "command", "command": "python3 -I '@HOOKS@/restore_standing.py' grants.md", "timeout": 10, "additionalContextLimit": 0 },
+          { "type": "command", "command": "python3 -I '@HOOKS@/restore_standing.py' learnings.md", "timeout": 10, "additionalContextLimit": 0 },
+          { "type": "command", "command": "python3 -I '@HOOKS@/restore_standing.py' projects.md", "timeout": 10, "additionalContextLimit": 0 }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch",
+        "hooks": [{ "type": "command", "command": "python3 -I '@HOOKS@/guard.py' pre-tool", "timeout": 20 }]
+      }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '@HOOKS@/guard.py' prompt", "timeout": 10 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "python3 -I '@HOOKS@/guard.py' stop", "timeout": 10 }] }
+    ]
+  }
+}

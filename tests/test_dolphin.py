@@ -434,8 +434,9 @@ class InstalledHomeCase(unittest.TestCase):
         return run(["python3", "-I", str(self.home / ".claude/hooks/guard.py"), mode],
                    stdin=json.dumps(event, ensure_ascii=False), env=env)
 
-    def decision(self, tool, tool_input, env=None):
-        result = self.guard("pre-tool", {"tool_name": tool, "tool_input": tool_input, "cwd": str(self.home)}, env=env)
+    def decision(self, tool, tool_input, env=None, cwd=None):
+        result = self.guard("pre-tool", {"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd or self.home)},
+                            env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         if not result.stdout.strip():
             return "allow", ""
@@ -538,6 +539,100 @@ class InstallTest(InstalledHomeCase):
         self.assertIn("not an Orca bot home", result.stderr)
 
 
+def toml_values(text):
+    """The "section.key" = value pairs of a flat TOML file (python3 here may predate tomllib)."""
+    values, section = {}, ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line.strip("[]") + "."
+        elif line and not line.startswith("#"):
+            key, _, value = line.partition("=")
+            values[section + key.strip()] = value.strip()
+    return values
+
+
+class CodexInstallTest(InstalledHomeCase):
+    """The same bot home run by Codex: its own hooks and switches, installed and kept like Claude's."""
+
+    def hooks(self):
+        return json.loads((self.home / ".codex/hooks.json").read_text(encoding="utf-8"))["hooks"]
+
+    def new_home(self, name):
+        home = self.tmp / name
+        home.mkdir()
+        (home / "bot.json").write_text("{}\n", encoding="utf-8")
+        return home
+
+    def test_hooks_run_the_scripts_already_installed_for_claude(self):
+        hooks = self.hooks()
+        self.assertEqual(sorted(hooks), ["PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"])
+        commands = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
+        for command in commands:
+            self.assertIn("'%s/" % (self.home / ".claude/hooks"), command)
+        self.assertEqual(list((self.home / ".codex").rglob("*.py")), [])
+
+    def test_guard_hooks_cover_shell_patches_prompts_and_stop(self):
+        hooks = self.hooks()
+        self.assertEqual(hooks["PreToolUse"][0]["matcher"].split("|"), ["Bash", "apply_patch"])
+        for event, mode in [("PreToolUse", "pre-tool"), ("UserPromptSubmit", "prompt"), ("Stop", "stop")]:
+            command = hooks[event][0]["hooks"][0]["command"]
+            self.assertIn("guard.py' %s" % mode, command)
+
+    def test_counterparts_of_what_claude_turns_off_are_off(self):
+        values = toml_values((self.home / ".codex/config.toml").read_text(encoding="utf-8"))
+        self.assertEqual(values, {"agents.enabled": "false", "features.memories": "false",
+                                  "skills.bundled.enabled": "false",
+                                  "tools.experimental_request_user_input.enabled": "false"})
+
+    def test_codex_files_are_drift_checked(self):
+        for name in [".codex/hooks.json", ".codex/config.toml"]:
+            path = self.home / name
+            installed = path.read_text(encoding="utf-8")
+            path.write_text("edited by hand\n", encoding="utf-8")
+            result = self.install("--check")
+            self.assertEqual(result.returncode, 1, name)
+            self.assertIn("drift: %s" % name, result.stdout)
+            path.write_text(installed, encoding="utf-8")
+        self.assertEqual(self.install("--check").returncode, 0)
+
+    def test_refuses_codex_files_it_did_not_install(self):
+        for name in ["hooks.json", "config.toml"]:
+            other = self.new_home("foreign-" + name)
+            write_file(other / ".codex" / name, "mine\n")
+            result = run(["bash", str(INSTALL), "--home", str(other)])
+            self.assertEqual(result.returncode, 1, name)
+            self.assertIn(".codex/%s: it was not installed by Dolphin" % name, result.stderr)
+            self.assertEqual((other / ".codex" / name).read_text(encoding="utf-8"), "mine\n")
+            self.assertFalse((other / "SOUL.md").exists(), name)
+
+    def test_home_installed_before_codex_support_upgrades_cleanly(self):
+        shutil.rmtree(self.home / ".codex")
+        self.assertEqual(self.install("--check").returncode, 1)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.install("--check").returncode, 0)
+
+    def test_a_dolphin_home_still_refuses_a_hand_made_codex_file(self):
+        shutil.rmtree(self.home / ".codex")
+        write_file(self.home / ".codex/hooks.json", "mine\n")
+        result = self.install()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not installed by Dolphin", result.stderr)
+
+    def test_says_to_trust_the_hooks_only_when_they_are_new_or_changed(self):
+        first = run(["bash", str(INSTALL), "--home", str(self.new_home("fresh"))])
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("/hooks", first.stdout)
+        again = self.install()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotIn("/hooks", again.stdout)
+        (self.home / ".codex/hooks.json").write_text('{"hooks": {}}\n', encoding="utf-8")
+        changed = self.install()
+        self.assertEqual(changed.returncode, 0, changed.stderr)
+        self.assertIn("/hooks", changed.stdout)
+
+
 class LeanStartTest(InstalledHomeCase):
     """Dolphin's chats start without what it never uses; the captain's own additions stay theirs."""
 
@@ -568,10 +663,11 @@ class StandingFilesTest(InstalledHomeCase):
     FILES = ["captain.md", "grants.md", "learnings.md", "projects.md"]
     CAP = 10000
     EMPTIED = ["startup", "clear", "compact"]
+    HOOK_FILE = ".claude/settings.json"
 
     def restore(self, source="compact"):
-        """Run every installed hook matching this source as Claude Code does; return each output."""
-        settings = json.loads((self.home / ".claude/settings.json").read_text(encoding="utf-8"))
+        """Run every installed hook matching this source as the platform does; return each output."""
+        settings = json.loads((self.home / self.HOOK_FILE).read_text(encoding="utf-8"))
         groups = [g for g in settings["hooks"]["SessionStart"] if source in g["matcher"].split("|")]
         outputs = []
         for hook in [h for g in groups for h in g["hooks"]]:
@@ -637,6 +733,7 @@ class StandingFilesTest(InstalledHomeCase):
     def test_outgrown_file_stays_under_the_cap_and_says_it_is_cut(self):
         write_file(self.home / "data/learnings.md", "开头标记\n" + "长" * 20000 + "\n结尾标记\n")
         output = self.output_for("learnings.md")
+        self.assertNotIn("Read", output.split("开头标记")[0])
         self.assertLessEqual(self.chars(output), self.CAP)
         notice = output[:500]
         self.assertIn("没有放全", notice)
@@ -662,6 +759,22 @@ class StandingFilesTest(InstalledHomeCase):
         result = self.install("--check")
         self.assertEqual(result.returncode, 1)
         self.assertIn("drift: .claude/hooks/restore_standing.py", result.stdout)
+
+
+class CodexStandingFilesTest(StandingFilesTest):
+    """The same behavior from the Codex hooks."""
+
+    HOOK_FILE = ".codex/hooks.json"
+
+    def test_codex_is_told_to_pass_each_file_whole(self):
+        # Codex cuts hook output to about 2,500 tokens unless the handler says otherwise; 0 is no cut.
+        settings = json.loads((self.home / self.HOOK_FILE).read_text(encoding="utf-8"))
+        limits = [h.get("additionalContextLimit") for g in settings["hooks"]["SessionStart"] for h in g["hooks"]]
+        self.assertEqual(limits, [0, 0, 0, 0])
+
+
+def patch(*lines):
+    return "\n".join(["*** Begin Patch", *lines, "*** End Patch"]) + "\n"
 
 
 class GuardTest(InstalledHomeCase):
@@ -992,6 +1105,131 @@ class GuardTest(InstalledHomeCase):
     def test_unreadable_hook_input_fails_closed(self):
         result = run(["python3", "-I", str(self.home / ".claude/hooks/guard.py"), "pre-tool"], stdin="not json")
         self.assertIn('"deny"', result.stdout)
+
+
+class CodexPatchGuardTest(InstalledHomeCase):
+    """Codex edits files with apply_patch; every path in a patch is judged like an Edit or Write."""
+
+    register_project = GuardTest.register_project
+
+    def judge(self, text, cwd=None):
+        return self.decision("apply_patch", {"command": text}, cwd=cwd)
+
+    def assert_patches(self, decision, patches, cwd=None):
+        for text in patches:
+            with self.subTest(patch=text):
+                self.assertEqual(self.judge(text, cwd)[0], decision)
+
+    def test_patches_inside_data_and_memory_are_allowed(self):
+        self.assert_patches("allow", [
+            patch("*** Add File: data/notes.md", "+note"),
+            patch("*** Update File: %s" % (self.home / "MEMORY.md"), "@@", "+- a line"),
+            patch("*** Delete File: memory/topic.md"),
+            patch("*** Update File: data/a.md", "*** Move to: memory/a.md", "@@", "-x", "+y"),
+            patch("*** Add File: data/a.md", "+a", "*** Update File: MEMORY.md", "@@", "+b", "*** End of File"),
+        ])
+
+    def test_patches_outside_are_refused_whatever_the_operation(self):
+        self.assert_patches("deny", [
+            patch("*** Update File: SOUL.md", "@@", "+x"),
+            patch("*** Add File: /tmp/some-project/src/app.ts", "+x"),
+            patch("*** Delete File: skills/dolphin-dispatch/SKILL.md"),
+            patch("*** Update File: data/a.md", "*** Move to: SOUL.md", "@@", "+x"),
+            patch("*** Update File: SOUL.md", "*** Move to: data/soul.md", "@@", "+x"),
+            patch("*** Add File: data/../SOUL.md", "+x"),
+        ])
+
+    def test_one_refused_path_refuses_the_whole_patch(self):
+        decision, reason = self.judge(patch("*** Add File: data/a.md", "+a", "*** Update File: SOUL.md", "@@", "+x"))
+        self.assertEqual(decision, "deny")
+        self.assertIn(str(self.home / "SOUL.md"), reason)
+
+    def test_relative_paths_follow_the_directory_the_patch_runs_in(self):
+        text = patch("*** Add File: notes.md", "+x")
+        self.assertEqual(self.judge(text, cwd=self.home / "data")[0], "allow")
+        self.assertEqual(self.judge(text, cwd=self.home)[0], "deny")
+
+    def test_headers_are_read_as_leniently_as_codex_reads_them(self):
+        self.assert_patches("deny", [
+            patch("  *** Update File: SOUL.md  ", "@@", "+x"),
+            patch("*** Add File: data/a.md", "+a", "   *** Delete File: SOUL.md"),
+            patch("*** Update File: data/a.md", "@@", "+x", "*** Delete File: SOUL.md   "),
+            "<<'EOF'\n" + patch("*** Update File: SOUL.md", "@@", "+x") + "EOF\n",
+            patch("*** Add File: data/a.md", "+a").replace("\n", "\r\n")
+            + patch("*** Delete File: SOUL.md"),
+        ])
+
+    def test_patch_text_inside_the_edited_lines_is_not_a_path(self):
+        self.assert_patches("allow", [
+            patch("*** Update File: data/a.md", "@@", " *** Update File: SOUL.md", "+*** Delete File: SOUL.md",
+                  "-*** Add File: SOUL.md"),
+            patch("*** Add File: data/a.md", "+*** Update File: SOUL.md"),
+        ])
+
+    def test_patch_without_readable_paths_is_refused(self):
+        for tool_input in [{}, {"command": ""}, {"command": patch()}, {"command": "*** Update File:SOUL.md"},
+                           {"command": ["apply_patch"]}]:
+            with self.subTest(tool_input=tool_input):
+                decision, reason = self.decision("apply_patch", tool_input)
+                self.assertEqual(decision, "deny")
+                self.assertIn("路径", reason)
+
+    def test_project_notes_need_their_ignore_file_written_as_one_star(self):
+        project = self.register_project(ignore=None)
+        ignore = "%s/.dolphin/.gitignore" % project
+        note = "*** Add File: %s/.dolphin/learnings.md" % project
+        decision, reason = self.judge(patch(note, "+x"))
+        self.assertEqual(decision, "deny")
+        self.assertIn(".dolphin/.gitignore", reason)
+        self.assertNotIn("Write", reason)
+        self.assert_patches("deny", [
+            patch("*** Add File: " + ignore, "+*", "+!notes.md"),
+            patch("*** Add File: " + ignore, "+notes.md"),
+            patch("*** Add File: " + ignore, "+*", note, "+x"),
+        ])
+        self.assertEqual(self.judge(patch("*** Add File: " + ignore, "+*"))[0], "allow")
+        write_file(project / ".dolphin/.gitignore", "*\n")
+        self.assert_patches("allow", [patch(note, "+x")])
+        decision, reason = self.judge(patch("*** Update File: " + ignore, "@@", "-*", "+x"))
+        self.assertEqual(decision, "deny")
+        self.assertNotIn("Write", reason)
+        self.assert_patches("deny", [
+            patch("*** Delete File: " + ignore),
+            patch("*** Update File: " + ignore, "*** Move to: %s/.dolphin/x" % project, "@@", "+x"),
+            patch("*** Update File: %s/.dolphin/x" % project, "*** Move to: " + ignore, "@@", "+*"),
+            patch("*** Add File: %s/src/app.ts" % project, "+x"),
+        ])
+
+    def test_codex_files_stay_closed_to_patches_even_under_the_exception(self):
+        targets = [".codex/hooks.json", ".codex/config.toml", ".claude/settings.json"]
+        self.guard("prompt", {"prompt": "海豚亲手：改一下 /tmp/some-project/notes.txt"})
+        self.assert_patches("allow", [patch("*** Add File: /tmp/some-project/notes.txt", "+x")])
+        for target in targets:
+            self.assert_patches("deny", [patch("*** Update File: " + target, "@@", "+x"),
+                                         patch("*** Delete File: " + target),
+                                         patch("*** Update File: data/a.md", "*** Move to: " + target, "@@", "+x")])
+            self.assertEqual(self.decision("Write", {"file_path": str(self.home / target)})[0], "deny", target)
+        self.guard("stop", {})
+        self.assert_patches("deny", [patch("*** Add File: /tmp/some-project/notes.txt", "+x")])
+
+    def test_codex_files_can_be_viewed_but_not_changed_from_the_shell(self):
+        for command in ["cat .codex/hooks.json", "grep -n memories .codex/config.toml"]:
+            self.assertEqual(self.decision("Bash", {"command": command})[0], "allow", command)
+        for command in ["rm .codex/hooks.json", "echo '{}' > .codex/hooks.json",
+                        "cp /tmp/x .codex/config.toml", "sed -i '' 's/a/b/' .codex/config.toml"]:
+            self.assertEqual(self.decision("Bash", {"command": command})[0], "deny", command)
+
+    def test_patches_are_not_run_from_the_shell(self):
+        # Codex gives a patch hook only to a plain `apply_patch` or `cd x && apply_patch`; other forms skip it.
+        body = patch("*** Update File: SOUL.md", "@@", "+x")
+        for command in ["mkdir -p data && apply_patch <<'EOF'\n%sEOF" % body,
+                        "apply_patch <<'EOF'\n%sEOF" % body,
+                        "applypatch < /tmp/p.patch",
+                        "cat /tmp/p.patch | apply_patch"]:
+            with self.subTest(command=command):
+                decision, reason = self.decision("Bash", {"command": command})
+                self.assertEqual(decision, "deny")
+                self.assertIn("apply_patch 工具", reason)
 
 
 class ResumeAfterErrorTest(InstalledHomeCase):
