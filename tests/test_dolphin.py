@@ -1166,6 +1166,10 @@ class CodexPatchGuardTest(InstalledHomeCase):
             patch("*** Add File: data/a.md", "+*** Update File: SOUL.md"),
         ])
 
+    def test_a_malformed_patch_is_judged_without_crashing(self):
+        # A crashed hook lets the tool call through.
+        self.assert_patches("deny", [patch("*** Add File: data/a.md", "*** Move to: SOUL.md", "+x")])
+
     def test_patch_without_readable_paths_is_refused(self):
         for tool_input in [{}, {"command": ""}, {"command": patch()}, {"command": "*** Update File:SOUL.md"},
                            {"command": ["apply_patch"]}]:

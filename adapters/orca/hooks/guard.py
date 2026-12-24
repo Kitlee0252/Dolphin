@@ -205,8 +205,7 @@ def patch_writes(patch):
         if header:
             operation, path = header.groups()
             writes.append([path, "" if operation == "Add File" else None])
-            if operation != "Move to":
-                section = operation
+            section = "Update File" if operation == "Move to" else operation
         elif section == "Add File" and line.startswith("+"):
             writes[-1][1] += line[1:] + "\n"
     return writes
