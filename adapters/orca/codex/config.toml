@@ -1,0 +1,14 @@
+# Codex counterparts of what adapters/orca/settings.json turns off on Claude Code.
+# Installed to <bot home>/.codex/config.toml; Codex reads it only when that folder is trusted.
+
+[agents]
+enabled = false
+
+[features]
+memories = false
+
+[skills.bundled]
+enabled = false
+
+[tools.experimental_request_user_input]
+enabled = false

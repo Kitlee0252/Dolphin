@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Dolphin's guard for its own Orca bot session (Claude Code hooks).
+"""Dolphin's guard for its own Orca bot session (Claude Code and Codex hooks).
 
 Installed to <bot home>/.claude/hooks/guard.py; the bot home is two levels up.
 
   guard.py pre-tool   PreToolUse: Dolphin commands, it does not execute.
   guard.py prompt     UserPromptSubmit: arm the captain's one-turn exception.
   guard.py stop       Stop: the exception ends with the turn.
+
+Claude Code edits files with Edit or Write; Codex with apply_patch, every path of
+which is judged the same way.
 
 The exception is armed only by a line in the captain's message that starts with
 EXCEPTION_MARKER; any other prompt (worker mail, automation wake) disarms it.
@@ -30,7 +33,10 @@ HOME = HOOKS_DIR.parents[1]
 TOKEN = HOOKS_DIR.parent / "state" / "allow-turn"
 EXCEPTION_MARKER = "海豚亲手"
 WRITABLE = [HOME / "data", HOME / "memory", HOME / "MEMORY.md"]
+PROTECTED = [HOME / ".claude", HOME / ".codex"]
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+PATCH_HEADER = re.compile(r"\*\*\* (Add File|Delete File|Update File|Move to): (.+)")
+PATCH_PROGRAMS = {"apply_patch", "applypatch"}
 DOD_FILE = HOME / "skills" / "dolphin-dispatch" / "definition-of-done.md"
 LEDGER = HOME / "data" / "self-change-ledger.md"
 SELF_PROJECT = re.compile(r"dolphin(?![\w-])", re.IGNORECASE)
@@ -65,7 +71,7 @@ MUTATING = [
     (re.compile(r"^wrangler\s+(?:deploy|publish|delete|secret|d1\s+migrations\s+apply)\b"), "部署命令"),
     (re.compile(r"^vercel\b"), "部署命令"),
 ]
-GUARD_STATE = re.compile(r"\.claude/(?:state|hooks|settings)|allow-turn")
+GUARD_STATE = re.compile(r"\.claude/(?:state|hooks|settings)|\.codex/(?:hooks|config)|allow-turn")
 SEPARATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
 PREFIXES = {"sudo", "env", "command", "time", "nohup", "exec"}
 
@@ -138,42 +144,84 @@ def project_roots():
     return [Path(raw).resolve() for raw in PROJECT_LINE.findall(registry.read_text(encoding="utf-8"))]
 
 
-def check_project_notes(path, tool_input):
-    """None when path is not in a registered project's notes folder, else a decision."""
+def notes_folder(path):
+    """The registered project's notes folder that holds path, or None."""
     for root in project_roots():
-        notes = root / NOTES_DIR
-        if not inside(path, notes):
-            continue
-        ignore = notes / ".gitignore"
-        if path == ignore:
-            if "content" in tool_input and tool_input["content"] == IGNORE_ALL:
-                return 0
-            return deny("守卫：%s 只能用 Write 写成一行 *，让整个 .dolphin/ 永远不进项目的版本历史。" % ignore)
-        if ignore.is_file() and ignore.read_text(encoding="utf-8").splitlines()[:1] == ["*"]:
-            return 0
-        return deny("守卫：先用 Write 写 %s，内容只有一行 *，再写项目资料；项目资料从不进入项目的版本历史。" % ignore)
+        if inside(path, root / NOTES_DIR):
+            return root / NOTES_DIR
     return None
+
+
+def notes_refusal(path, notes, tool_input):
+    """Why this file in a notes folder may not be written, or None."""
+    ignore = notes / ".gitignore"
+    if path == ignore:
+        if "content" in tool_input and tool_input["content"] == IGNORE_ALL:
+            return None
+        return "守卫：%s 只能整个写成一行 *，让整个 .dolphin/ 永远不进项目的版本历史。" % ignore
+    if ignore.is_file() and ignore.read_text(encoding="utf-8").splitlines()[:1] == ["*"]:
+        return None
+    return "守卫：先单独写好 %s（内容只有一行 *），再写项目资料；项目资料从不进入项目的版本历史。" % ignore
+
+
+def edit_refusal(raw, tool_input, cwd):
+    """Why this file may not be written, or None. tool_input has "content" when the whole file is written."""
+    path = Path(raw)
+    if not path.is_absolute():
+        path = Path(cwd) / path
+    path = path.resolve()
+    if writable(path):
+        return None
+    notes = notes_folder(path)
+    if notes is not None:
+        return notes_refusal(path, notes, tool_input)
+    if TOKEN.exists() and not any(inside(path, root) for root in PROTECTED):
+        return None
+    return (
+        "守卫：海豚只指挥不执行，只能写自己家目录的 data/、memory/、MEMORY.md 和已登记项目的 .dolphin/。"
+        "%s 不在其中：项目改动派 worker 去做；SOUL.md、skills/、.claude/ 和 .codex/ 改动走 dolphin-self-change。" % path
+    )
 
 
 def check_edit(tool_input, cwd):
     raw = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
     if not raw:
         return deny("守卫：编辑请求没有文件路径。")
-    path = Path(raw)
-    if not path.is_absolute():
-        path = Path(cwd) / path
-    path = path.resolve()
-    if writable(path):
-        return 0
-    notes = check_project_notes(path, tool_input)
-    if notes is not None:
-        return notes
-    if TOKEN.exists() and not inside(path, HOME / ".claude"):
-        return 0
-    return deny(
-        "守卫：海豚只指挥不执行，只能写自己家目录的 data/、memory/、MEMORY.md 和已登记项目的 .dolphin/。"
-        "%s 不在其中：项目改动派 worker 去做；SOUL.md、skills/ 和 .claude/ 改动走 dolphin-self-change。" % path
-    )
+    reason = edit_refusal(raw, tool_input, cwd)
+    return deny(reason) if reason else 0
+
+
+def patch_writes(patch):
+    """[path, whole new content or None] for each file a patch adds, updates, deletes or moves to.
+
+    Headers are matched as Codex matches them: surrounding space is ignored, except leading
+    space inside an Update File section, where it marks an unchanged line of the file.
+    """
+    writes = []
+    section = None
+    for line in patch.split("\n"):
+        line = line.rstrip("\r")
+        header = PATCH_HEADER.match(line.rstrip() if section == "Update File" else line.strip())
+        if header:
+            operation, path = header.groups()
+            writes.append([path, "" if operation == "Add File" else None])
+            section = "Update File" if operation == "Move to" else operation
+        elif section == "Add File" and line.startswith("+"):
+            writes[-1][1] += line[1:] + "\n"
+    return writes
+
+
+def check_patch(tool_input, cwd):
+    """One refused path refuses the patch; so does a patch whose paths cannot be read."""
+    patch = tool_input.get("command")
+    writes = patch_writes(patch) if isinstance(patch, str) else []
+    if not writes:
+        return deny("守卫：读不出这个 patch 要改哪些文件路径，按失败处理。")
+    for path, content in writes:
+        reason = edit_refusal(path, {} if content is None else {"content": content}, cwd)
+        if reason:
+            return deny(reason)
+    return 0
 
 
 def option(tokens, name):
@@ -355,6 +403,8 @@ def check_bash(command, cwd):
             return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。")
     for tokens in simple_commands(command):
         program = tokens[0]
+        if program in PATCH_PROGRAMS:
+            return deny("守卫：改文件直接用 apply_patch 工具，不从 shell 里运行它。")
         if program == "orca" and "--help" in tokens:
             continue
         if program == "orca" and tokens[1:4] == ["bot", "item", "done"]:
@@ -383,6 +433,8 @@ def pre_tool(event):
     cwd = event.get("cwd") or str(HOME)
     if tool in EDIT_TOOLS:
         return check_edit(tool_input, cwd)
+    if tool == "apply_patch":
+        return check_patch(tool_input, cwd)
     if tool == "Bash":
         return check_bash(tool_input.get("command", ""), cwd)
     return 0
