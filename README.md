@@ -88,7 +88,7 @@ orca automations create --name 'Dolphin worker watch' --bot <海豚的名字> --
 - 一轮因断线或服务器错误中断时，Codex 没有可接的钩子，**要等人来续**。
 - 往一个已经开着的交互式 shell 里继续打字，Codex 不过钩子，守卫看不到。
 
-下面两条定时任务里，第一条的 `--agent claude` 换成 `--agent codex`；第二条在对话里运行，不带 `--agent`，照抄即可。
+上面两条定时任务里，第一条的 `--agent claude` 换成 `--agent codex`；第二条在对话里运行，不带 `--agent`，照抄即可。
 
 ## 机制强制的部分
 
