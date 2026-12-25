@@ -45,14 +45,16 @@ IGNORE_ALL = "*\n"
 PROJECT_LINE = re.compile(r"^-[^|]+\|\s*(/[^\s|（(]+)", re.MULTILINE)
 RUNNABLE = {"brief_check.py", "done_check.py", "stow_budget.py", "worker_watch.py"}
 PYTHONS = {"python3", "python"}
-VIEWERS = {"cat", "cut", "echo", "grep", "head", "jq", "ls", "tail", "wc"}
-SED_PRINT = re.compile(r"\d+(?:,(?:\d+|\$))?p")
-TEXT_FLAGS = {"--ask", "--body", "--comment", "--description", "--done-means", "--note", "--option",
-              "--prompt", "--question", "--reason", "--subject", "--text", "--title"}
 ORCA_DEFAULT = "${ORCA_CLI_COMMAND:-orca}"
 # Redirects that write no file.
 QUIET = re.compile(r"[12]?>[ \t]*/dev/null(?![\w./-])|2>&1")
 RUNS_INPUT = re.compile(r"\|&?\s*(?:\S*/)?(?:xargs|sudo|env|sh|bash|zsh|python3?|node|tee|while)\b")
+WRITERS = {"cp", "mv", "rm", "trash", "tee", "chmod", "chown", "touch", "truncate", "ln", "install", "dd"}
+PY_WRITES = [
+    re.compile(r"""open\(\s*([^,)]+)\s*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+][^'"]*['"]"""),
+    re.compile(r"""Path\(\s*([^)]+)\s*\)\.(?:write_text|write_bytes|unlink|rename|replace|mkdir|rmdir|chmod|touch)\("""),
+    re.compile(r"""\b(?:os\.(?:remove|unlink|rename|replace|chmod|chown|truncate|symlink|link)|shutil\.(?:copy\w*|move|rmtree))\(([^)]*)\)"""),
+]
 
 sys.path.insert(0, str(HOOKS_DIR))
 import brief_check  # noqa: E402  (installed beside this file)
@@ -61,7 +63,7 @@ import done_check  # noqa: E402  (installed beside this file)
 # Matched against one simple command at a time, starting at its program name,
 # so words inside another command's text arguments never trigger it.
 MUTATING = [
-    (re.compile(r"^git\s+(?:-C\s+\S+\s+)?(?:clone|commit|push|merge|rebase|reset|revert|cherry-pick|checkout|switch|restore|clean|stash|tag|am|apply|rm|mv|branch\s+-[dDmM]|worktree\s+(?:add|remove|prune|move))\b"),
+    (re.compile(r"^git\s+(?:-C\s+\S+\s+)?(?:clone|commit|push|merge(?=\s|$)|rebase|reset|revert|cherry-pick|checkout|switch|restore|clean|stash(?!\s+(?:list|show)\b)|tag|am|apply|rm|mv|branch\s+-[dDmM]|worktree\s+(?:add|remove|prune|move))\b"),
      "会改动仓库的 git 命令"),
     (re.compile(r"^gh\s+(?:pr\s+(?:merge|close|create|edit|review|comment|ready|reopen)|issue\s+(?:create|close|edit|comment|delete)|repo\s+(?:create|delete|edit|archive|rename|fork)|release\s+(?:create|delete|edit|upload))\b"),
      "会改动 GitHub 的 gh 命令"),
@@ -72,8 +74,9 @@ MUTATING = [
     (re.compile(r"^vercel\b"), "部署命令"),
 ]
 GUARD_STATE = re.compile(r"\.claude/(?:state|hooks|settings)|\.codex/(?:hooks|config)|allow-turn")
+PROTECTED_PATH = re.compile(GUARD_STATE.pattern + r"|(?<![\w.-])SOUL\.md(?![\w.-])|(?<![\w.-])skills/")
 SEPARATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
-PREFIXES = {"sudo", "env", "command", "time", "nohup", "exec"}
+PREFIXES = {"sudo", "env", "command", "time", "nohup", "exec", "do"}
 
 
 def simple_commands(command):
@@ -282,24 +285,31 @@ def runs_check_script(tokens, cwd):
     script = script.resolve()
     if script.parent != HOOKS_DIR or script.name not in RUNNABLE:
         return False
-    return not any(GUARD_STATE.search(t) for t in args[1:])
+    return not any(PROTECTED_PATH.search(t) for t in args[1:])
 
 
-def views_or_mentions(tokens):
-    """True when a command naming the guard's files only shows them or quotes their path."""
-    if any("$(" in t or "`" in t or t == "$" or (set(t) <= set("()<>|&") and set(t) & set("<>")) for t in tokens):
+def writes_protected(tokens, cwd):
+    """True when a simple command visibly writes, deletes or runs a protected path."""
+    if runs_check_script(tokens, cwd):
+        return False
+    line = " ".join(tokens)
+    if not PROTECTED_PATH.search(line):
         return False
     program = tokens[0]
-    if program in VIEWERS:
+    if any(set(t) <= set("<>|&012") and ">" in t and PROTECTED_PATH.search(nxt)
+           for t, nxt in zip(tokens, tokens[1:])):
         return True
-    if program == "sed":
-        return (tokens[1:2] == ["-n"] and SED_PRINT.fullmatch("".join(tokens[2:3])) is not None
-                and not any(t.startswith("-") for t in tokens[3:]))
-    # `orca terminal` types its text into a shell, so it is not a mention.
-    if program != "orca" or tokens[1:2] == ["terminal"]:
-        return False
-    return all(before in TEXT_FLAGS or token.partition("=")[0] in TEXT_FLAGS
-               for before, token in zip(tokens, tokens[1:]) if GUARD_STATE.search(token))
+    if program in WRITERS:
+        return True
+    if program == "sed" and any(t.startswith(("-i", "--in-place")) for t in tokens[1:]):
+        return True
+    if program in PYTHONS:
+        return bool(GUARD_STATE.search(line)) or any(
+            PROTECTED_PATH.search(m.group(1)) for p in PY_WRITES for m in p.finditer(line)
+        )
+    if program == "orca" and tokens[1:2] == ["terminal"]:
+        return True
+    return any(("$(" in t or "`" in t) and PROTECTED_PATH.search(t) for t in tokens)
 
 
 def ship_briefs(item):
@@ -396,10 +406,11 @@ def check_item_done(tokens):
 
 def check_bash(command, cwd):
     shown = QUIET.sub("", command)
+    if any(PROTECTED_PATH.search(seg) and RUNS_INPUT.search(seg)
+           for seg in re.split(r"&&|\|\||[;\n]", shown)):
+        return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。")
     for tokens in simple_commands(shown):
-        if runs_check_script(tokens, cwd) or not GUARD_STATE.search(" ".join(tokens)):
-            continue
-        if RUNS_INPUT.search(shown) or not views_or_mentions(tokens):
+        if writes_protected(tokens, cwd):
             return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。")
     for tokens in simple_commands(command):
         program = tokens[0]
@@ -420,6 +431,8 @@ def check_bash(command, cwd):
         if program == "orca" and "automations" in tokens and "create" in tokens and "--once" in tokens:
             if option(tokens, "--item") is None:
                 return deny("守卫：一次性等待是一个约定，必须用 --item 挂到事项上，让它由记录关闭。")
+        if tokens[:3] == ["npx", "--no-install", "wrangler"]:
+            tokens = tokens[2:]
         line = " ".join(tokens)
         for pattern, label in MUTATING:
             if pattern.search(line) and not TOKEN.exists():
