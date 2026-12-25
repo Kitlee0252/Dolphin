@@ -1083,6 +1083,101 @@ class GuardTest(InstalledHomeCase):
             "python3 -c 'open(\".claude/settings.json\", \"w\")'",
             'orca bot item comment 5 --text "$(rm .claude/settings.json)"',
             "orca terminal send --text 'rm .claude/settings.json'",
+            "echo x > .codex/hooks.json",
+            "sed -i '' 's/a/b/' .codex/config.toml",
+            "rm .codex/hooks.json",
+            "trash .codex/hooks.json",
+            "cat x | tee .codex/config.toml",
+            "python3 -c 'open(\".codex/hooks.json\", \"w\")'",
+            "echo x > SOUL.md",
+            "echo x >> SOUL.md",
+            "sed -i '' 's/a/b/' SOUL.md",
+            "cp /tmp/x SOUL.md",
+            "mv SOUL.md /tmp/s",
+            "rm SOUL.md",
+            "trash SOUL.md",
+            "cat x | tee SOUL.md",
+            "cat SOUL.md | sh",
+            "python3 -c 'open(\"SOUL.md\", \"w\")'",
+            "python3 -c 'from pathlib import Path; Path(\"SOUL.md\").write_text(\"x\")'",
+            "python3 -c 'import os; os.remove(\"SOUL.md\")'",
+            "echo x > skills/dolphin-dispatch/SKILL.md",
+            "sed -i '' 's/a/b/' skills/dolphin-dispatch/SKILL.md",
+            "cp /tmp/x skills/dolphin-dispatch/SKILL.md",
+            "mv skills/dolphin-dispatch/SKILL.md /tmp/s",
+            "rm skills/dolphin-dispatch/SKILL.md",
+            "trash skills/dolphin-dispatch/SKILL.md",
+            "cat x | tee skills/dolphin-dispatch/SKILL.md",
+            "ls skills/ | xargs rm",
+            "python3 -c 'open(\"skills/dolphin-dispatch/SKILL.md\", \"w\")'",
+            "python3 -c 'import shutil; shutil.copy(\"/tmp/x\", \"skills/dolphin-dispatch/SKILL.md\")'",
+        ])
+
+    def test_readonly_checks_and_notes_naming_protected_files_are_allowed(self):
+        self.assert_bash("allow", [
+            # Multi-line python -c with re.sub alongside done_check.py, gh reads, and curl -o /tmp/...
+            ("cd /tmp/bot; python3 -I .claude/hooks/done_check.py landed "
+             "'https://github.com/example/app/pull/1'; "
+             "gh pr view 1 -R example/app --json state,mergeCommit,mergedAt; "
+             "gh api repos/example/app/compare/dev...main --jq '{ahead_by,behind_by,status}'; "
+             "for p in / /zh; do curl -s --max-time 60 -o /tmp/live.html -w \"$p %{http_code}\\n\" "
+             "\"https://example.com$p\"; "
+             "python3 -I -c 'import re\n"
+             "h=re.sub(r\"<script.*?</script>\",\"\",open(\"/tmp/live.html\").read(),flags=re.S)\n"
+             "for m in re.findall(r\"<a [^>]*badge[^>]*>.*?</a>\",h,flags=re.S): print(m)'; done; "
+             "curl -s https://example.com/badge.svg | cmp - /tmp/badge.svg && echo IMG_SAME; "
+             "cat /tmp/report.md"),
+            # brief_check.py inside a for loop alongside sed -n and curl
+            ("cd /tmp/bot; python3 -I data/notes/briefs/make_briefs.py && "
+             "for f in data/briefs/10[123]-app-*.md; do "
+             "python3 -I .claude/hooks/brief_check.py $f; echo \"$f exit $?\"; done; "
+             "sed -n 1,45p data/briefs/101-app.md; "
+             "for p in a b c; do echo $p $(curl -sS --max-time 20 https://example.com/$p | grep -c FAQPage); done"),
+            # done_check.py in a for loop alongside gh api and wrangler read-only query
+            ("cd /tmp/bot\n"
+             "for n in 11 12; do python3 -I .claude/hooks/done_check.py landed "
+             "\"https://github.com/example/app/pull/$n\"; done\n"
+             "gh api 'repos/example/app/commits?per_page=3' --jq '.[]|{o:.sha[0:7],m:.commit.message}'\n"
+             "(cd /tmp && npx --no-install wrangler deployments list --name example-app 2>&1 "
+             "|| wrangler deployments list --name example-app 2>&1) | tail -12"),
+            # Hand-off note written under data/ via heredoc whose prose names settings files
+            ("O=\"${ORCA_CLI_COMMAND:-orca}\"\n"
+             "python3 -I - <<'E'\n"
+             "p='data/briefs/10-test.md'\n"
+             "open(p,'w',encoding='utf-8').write('updated')\n"
+             "E\n"
+             "cat > data/briefs/10-land.txt <<'E'\n"
+             "3. Confirm .claude/settings.local.json is unchanged.\n"
+             "4. Trust hooks in .codex/hooks.json.\n"
+             "5. Back up ~/.codex/config.toml privately.\n"
+             "E\n"
+             "$O orchestration send --to dispatch:ctx_1 --type handoff "
+             "--subject 'Approved' --body-file data/briefs/10-land.txt"),
+            # Read-only git commands
+            "git -C /tmp/w status --short --ignored; git -C /tmp/w log --oneline origin/main..HEAD; git -C /tmp/w stash list",
+            "git stash list",
+            "git stash show",
+            "git merge-base main HEAD",
+            "git -C /tmp/w merge-base origin/main HEAD",
+            # Unrelated pipe to python later in the command does not block viewing a settings file
+            "cat .claude/settings.json | head -5; echo hi | python3 -c 'print(1)'",
+            # Plain views and mentions of SOUL.md and skills/
+            "cat SOUL.md",
+            "grep -n 'x' skills/dolphin-dispatch/SKILL.md",
+            "orca bot item comment 5 --text 'check SOUL.md and skills/'",
+            # Python reading skills/ while writing a brief under data/
+            "python3 -I -c 'dod=open(\".claude/skills/dolphin-dispatch/definition-of-done.md\").read(); open(\"data/briefs/1-test.md\",\"w\").write(dod)'",
+        ])
+        self.assert_bash("deny", [
+            "git merge main",
+            "git -C /tmp/w merge origin/main",
+            "git stash",
+            "git stash pop",
+            "git -C /tmp/w stash pop",
+            "git stash drop",
+            "npx --no-install wrangler deploy",
+            "npx wrangler deployments list --name example-app",
+            "npx some-pkg",
         ])
 
     def test_captain_exception_lasts_one_turn(self):
