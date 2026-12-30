@@ -1,0 +1,24 @@
+{
+  "dolphin": {
+    "SessionStart": [
+      { "type": "command", "command": "python3 -I '@HOOKS@/restore_standing.py' --agy captain.md", "timeout": 10 },
+      { "type": "command", "command": "python3 -I '@HOOKS@/restore_standing.py' --agy grants.md", "timeout": 10 },
+      { "type": "command", "command": "python3 -I '@HOOKS@/restore_standing.py' --agy learnings.md", "timeout": 10 },
+      { "type": "command", "command": "python3 -I '@HOOKS@/restore_standing.py' --agy projects.md", "timeout": 10 }
+    ],
+    "PreInvocation": [
+      { "type": "command", "command": "python3 -I '@HOOKS@/guard.py' --agy prompt", "timeout": 10 }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|run_command|manage_task|invoke_subagent|define_subagent|manage_subagents|send_message|run_workflow|swarm|ask_question|schedule",
+        "hooks": [
+          { "type": "command", "command": "python3 -I '@HOOKS@/guard.py' --agy pre-tool", "timeout": 20 }
+        ]
+      }
+    ],
+    "Stop": [
+      { "type": "command", "command": "python3 -I '@HOOKS@/guard.py' --agy stop", "timeout": 10 }
+    ]
+  }
+}

@@ -4,10 +4,11 @@
 #   adapters/orca/install.sh [--home DIR] [--check]
 #
 # Managed (overwritten): SOUL.md, skills/dolphin-*/, .claude/hooks/, .claude/settings.json,
-#   .codex/hooks.json, .codex/config.toml (for a bot that runs on Codex; same scripts).
+#   .codex/hooks.json, .codex/config.toml (for a bot that runs on Codex; same scripts),
+#   .agents/hooks.json (for a bot that runs on Antigravity / agy; same scripts).
 # Created only when missing, never overwritten: data/ (the captain's private master store),
 #   including data/startup-memory-budget (default 7500, as in FirstMate).
-# Never touched: AGENTS.md, CLAUDE.md, bot.json (Orca's), MEMORY.md, memory/, and
+# Never touched: AGENTS.md, CLAUDE.md, bot.json, .agents/skills (Orca's), MEMORY.md, memory/, and
 #   .claude/settings.local.json (this machine's personal settings, merged by Claude Code).
 # --check renders into a scratch folder and reports drift without changing the home.
 set -euo pipefail
@@ -68,10 +69,13 @@ CODEX_FILES=".codex/hooks.json .codex/config.toml"
 mkdir -p "$STAGE/.codex"
 sed "s#@HOOKS@#$HOOKS#g" "$REPO/adapters/orca/codex/hooks.json" > "$STAGE/.codex/hooks.json"
 cp "$REPO/adapters/orca/codex/config.toml" "$STAGE/.codex/config.toml"
+AGY_FILES=".agents/hooks.json"
+mkdir -p "$STAGE/.agents"
+sed "s#@HOOKS@#$HOOKS#g" "$REPO/adapters/orca/antigravity/hooks.json" > "$STAGE/.agents/hooks.json"
 
 drift() {
   local found=0
-  for file in SOUL.md .claude/settings.json $CODEX_FILES $(for s in $ORCA_HOOKS $SCRIPTS; do echo ".claude/hooks/$s"; done); do
+  for file in SOUL.md .claude/settings.json $CODEX_FILES $AGY_FILES $(for s in $ORCA_HOOKS $SCRIPTS; do echo ".claude/hooks/$s"; done); do
     if ! cmp -s "$STAGE/$file" "$HOME_DIR/$file"; then
       echo "drift: $file"
       found=1
@@ -115,6 +119,13 @@ for file in $CODEX_FILES; do
     exit 1
   fi
 done
+# Orca creates .agents/skills, so a pre-Antigravity home may already have .agents/ without hooks.json.
+for file in $AGY_FILES; do
+  if [ -f "$HOME_DIR/$file" ] && [ ! -f "$HOME_DIR/.agents/.dolphin-installed" ]; then
+    echo "refusing to replace $HOME_DIR/$file: it was not installed by Dolphin" >&2
+    exit 1
+  fi
+done
 # Codex trusts a hook definition by its hash, so only a change to this file needs new trust.
 codex_hooks_changed=0
 cmp -s "$STAGE/.codex/hooks.json" "$HOME_DIR/.codex/hooks.json" || codex_hooks_changed=1
@@ -134,6 +145,11 @@ cp "$STAGE/.claude/settings.json" "$HOME_DIR/.claude/settings.json"
 mkdir -p "$HOME_DIR/.codex"
 touch "$HOME_DIR/.codex/.dolphin-installed"
 for file in $CODEX_FILES; do
+  cp "$STAGE/$file" "$HOME_DIR/$file"
+done
+mkdir -p "$HOME_DIR/.agents"
+touch "$HOME_DIR/.agents/.dolphin-installed"
+for file in $AGY_FILES; do
   cp "$STAGE/$file" "$HOME_DIR/$file"
 done
 
