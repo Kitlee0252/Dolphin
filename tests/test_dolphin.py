@@ -773,6 +773,281 @@ class CodexStandingFilesTest(StandingFilesTest):
         self.assertEqual(limits, [0, 0, 0, 0])
 
 
+class AntigravityInstallTest(InstalledHomeCase):
+    """The same bot home run by Antigravity (agy): .agents/hooks.json reuses .claude/hooks/."""
+
+    def hooks(self):
+        return json.loads((self.home / ".agents/hooks.json").read_text(encoding="utf-8"))["dolphin"]
+
+    def new_home(self, name):
+        home = self.tmp / name
+        home.mkdir()
+        (home / "bot.json").write_text("{}\n", encoding="utf-8")
+        return home
+
+    def test_hooks_run_the_scripts_already_installed_for_claude(self):
+        hooks = self.hooks()
+        self.assertEqual(sorted(hooks), ["PreInvocation", "PreToolUse", "SessionStart", "Stop"])
+        commands = [h["command"] for event in ("SessionStart", "PreInvocation", "Stop") for h in hooks[event]]
+        commands += [h["command"] for g in hooks["PreToolUse"] for h in g["hooks"]]
+        for command in commands:
+            self.assertIn("'%s/" % (self.home / ".claude/hooks"), command)
+            self.assertIn("--agy", command)
+        self.assertEqual(list((self.home / ".agents").rglob("*.py")), [])
+
+    def test_pre_tool_matcher_covers_edits_commands_and_disallowed_tools(self):
+        matcher = self.hooks()["PreToolUse"][0]["matcher"].split("|")
+        for tool in ["write_file", "edit_file", "run_command", "manage_task",
+                     "invoke_subagent", "define_subagent", "manage_subagents", "send_message",
+                     "run_workflow", "swarm", "ask_question", "schedule"]:
+            self.assertIn(tool, matcher)
+
+    def test_agents_hooks_file_is_drift_checked(self):
+        path = self.home / ".agents/hooks.json"
+        installed = path.read_text(encoding="utf-8")
+        path.write_text("edited by hand\n", encoding="utf-8")
+        result = self.install("--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("drift: .agents/hooks.json", result.stdout)
+        path.write_text(installed, encoding="utf-8")
+        self.assertEqual(self.install("--check").returncode, 0)
+
+    def test_refuses_foreign_agents_hooks_file(self):
+        other = self.new_home("foreign-agy")
+        write_file(other / ".agents/hooks.json", "mine\n")
+        result = run(["bash", str(INSTALL), "--home", str(other)])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(".agents/hooks.json: it was not installed by Dolphin", result.stderr)
+        self.assertEqual((other / ".agents/hooks.json").read_text(encoding="utf-8"), "mine\n")
+        self.assertFalse((other / "SOUL.md").exists())
+
+    def test_existing_agents_skills_symlink_survives_install_and_upgrade(self):
+        # Orca creates .agents/skills -> <bot home>/skills; upgrading a pre-Antigravity home keeps it intact.
+        shutil.rmtree(self.home / ".agents")
+        (self.home / ".agents").mkdir()
+        link = self.home / ".agents/skills"
+        link.symlink_to(self.home / "skills")
+        self.assertEqual(self.install("--check").returncode, 1)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), str(self.home / "skills"))
+        self.assertEqual(self.install("--check").returncode, 0)
+
+    def test_a_dolphin_home_still_refuses_a_hand_made_agents_hooks_file(self):
+        shutil.rmtree(self.home / ".agents")
+        write_file(self.home / ".agents/hooks.json", "mine\n")
+        result = self.install()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not installed by Dolphin", result.stderr)
+
+
+class AntigravityStandingFilesTest(InstalledHomeCase):
+    """SessionStart hooks in .agents/hooks.json inject each standing file in Antigravity's protojson shape."""
+
+    FILES = ["captain.md", "grants.md", "learnings.md", "projects.md"]
+    CAP = 10000
+
+    def restore(self):
+        hooks = json.loads((self.home / ".agents/hooks.json").read_text(encoding="utf-8"))["dolphin"]["SessionStart"]
+        payload = json.dumps({"hookEventName": "SessionStart", "cwd": str(self.home)})
+        texts = []
+        for hook in hooks:
+            result = run(["sh", "-c", hook["command"]], stdin=payload)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            parsed = json.loads(result.stdout)
+            self.assertEqual(list(parsed.keys()), ["injectSteps"])
+            self.assertEqual(len(parsed["injectSteps"]), 1)
+            step = parsed["injectSteps"][0]
+            self.assertEqual(list(step.keys()), ["systemMessage"])
+            self.assertEqual(list(step["systemMessage"].keys()), ["systemMessage"])
+            texts.append(step["systemMessage"]["systemMessage"])
+        return texts
+
+    def output_for(self, name):
+        found = [text for text in self.restore() if "data/%s" % name in text.split("\n", 1)[0]]
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def chars(self, text):
+        return len(text.encode("utf-16-le")) // 2
+
+    def test_each_standing_file_is_restored_whole_on_session_start(self):
+        for name in self.FILES:
+            write_file(self.home / "data" / name, "# %s\n- 虚构内容 %s\n" % (name, name))
+        self.assertEqual(len(self.restore()), 4)
+        for name in self.FILES:
+            self.assertIn("# %s\n- 虚构内容 %s\n" % (name, name), self.output_for(name))
+
+    def test_missing_unreadable_and_oversized_files_are_reported(self):
+        (self.home / "data/grants.md").unlink()
+        (self.home / "data/captain.md").write_bytes(b"\xff\xfe broken")
+        write_file(self.home / "data/learnings.md", "开头标记\n" + "长" * 20000 + "\n结尾标记\n")
+        self.assertIn("读取失败", self.output_for("grants.md"))
+        self.assertIn("读取失败", self.output_for("captain.md"))
+        output = self.output_for("learnings.md")
+        self.assertIn("没有放全", output[:500])
+        self.assertIn("开头标记", output)
+        self.assertNotIn("结尾标记", output)
+        self.assertLessEqual(self.chars(output), self.CAP)
+
+    def test_surrogate_pair_characters_stay_under_cap(self):
+        write_file(self.home / "data/learnings.md", "\U0001F42C" * 8000)
+        output = self.output_for("learnings.md")
+        self.assertLessEqual(self.chars(output), self.CAP)
+        self.assertIn("没有放全", output)
+
+
+class AntigravityGuardTest(InstalledHomeCase):
+    """Antigravity (agy) uses camelCase PreToolUse/PreInvocation/Stop payloads and its own tool names."""
+
+    register_project = None  # bound below after GuardTest is defined
+
+    def agy_guard(self, mode, event, env=None):
+        return run(["python3", "-I", str(self.home / ".claude/hooks/guard.py"), "--agy", mode],
+                   stdin=json.dumps(event, ensure_ascii=False), env=env)
+
+    def agy_decision(self, tool, args, env=None, cwd=None):
+        event = {
+            "hookEventName": "PreToolUse",
+            "cwd": str(cwd or self.home),
+            "toolCall": {"id": "call_1", "name": tool, "args": args},
+        }
+        result = self.agy_guard("pre-tool", event, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(result.stdout)
+        self.assertTrue(set(output.keys()) <= {"decision", "reason"}, output)
+        self.assertIn(output.get("decision"), ("allow", "deny"), output)
+        return output["decision"], output.get("reason", "")
+
+    def write_brief(self, text, name="12-fix.md"):
+        path = self.home / "data/briefs" / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_writes_and_edits_inside_data_and_memory_are_allowed(self):
+        self.assertEqual(self.agy_decision("write_file", {"Path": str(self.home / "data/notes.md"), "Content": "hi"})[0], "allow")
+        self.assertEqual(self.agy_decision("edit_file", {"Path": str(self.home / "MEMORY.md"), "Target": "a", "Replacement": "b"})[0], "allow")
+        self.assertEqual(self.agy_decision("write_file", {"Path": "memory/topic.md", "Content": "hi"})[0], "allow")
+
+    def test_writes_and_edits_outside_are_denied(self):
+        for target in ["/tmp/some-project/src/app.ts", str(self.home / "SOUL.md"),
+                       str(self.home / "skills/dolphin-dispatch/SKILL.md"),
+                       str(self.home / ".claude/settings.json"),
+                       str(self.home / ".codex/hooks.json"),
+                       str(self.home / ".agents/hooks.json"),
+                       str(self.home / "data/../SOUL.md")]:
+            self.assertEqual(self.agy_decision("write_file", {"Path": target, "Content": "x"})[0], "deny", target)
+            self.assertEqual(self.agy_decision("edit_file", {"Path": target, "Target": "a", "Replacement": "b"})[0], "deny", target)
+
+    def test_malformed_input_fails_closed_in_antigravity_format(self):
+        # Antigravity fails open on non-zero exit or unrecognized JSON schema, so failures must exit 0 with {"decision": "deny"}.
+        bad = run(["python3", "-I", str(self.home / ".claude/hooks/guard.py"), "--agy", "pre-tool"], stdin="not json")
+        self.assertEqual(bad.returncode, 0)
+        parsed = json.loads(bad.stdout)
+        self.assertEqual(parsed["decision"], "deny")
+        self.assertIn("reason", parsed)
+        for event in [{}, {"toolCall": "bad"}, {"toolCall": {"name": "write_file", "args": "bad"}},
+                      {"toolCall": {"name": "write_file", "args": {}}},
+                      {"toolCall": {"name": "edit_file", "args": {}}},
+                      {"toolCall": {"name": "run_command", "args": {"CommandLine": 123}}}]:
+            with self.subTest(event=event):
+                res = self.agy_guard("pre-tool", event)
+                self.assertEqual(res.returncode, 0)
+                out = json.loads(res.stdout)
+                self.assertEqual(out["decision"], "deny", out)
+
+    def test_project_notes_need_ignore_everything_and_refuse_append_or_edit(self):
+        project = GuardTest.register_project(self, ignore=None)
+        ignore = str(project / ".dolphin/.gitignore")
+        note = str(project / ".dolphin/learnings.md")
+        decision, reason = self.agy_decision("write_file", {"Path": note, "Content": "x"})
+        self.assertEqual(decision, "deny")
+        self.assertIn(".dolphin/.gitignore", reason)
+        self.assertEqual(self.agy_decision("write_file", {"Path": ignore, "Content": "*\n", "Append": True})[0], "deny")
+        self.assertEqual(self.agy_decision("write_file", {"Path": ignore, "Content": "notes.md\n"})[0], "deny")
+        self.assertEqual(self.agy_decision("edit_file", {"Path": ignore, "Target": "*", "Replacement": "x"})[0], "deny")
+        self.assertEqual(self.agy_decision("write_file", {"Path": ignore, "Content": "*\n", "Overwrite": True})[0], "allow")
+        write_file(project / ".dolphin/.gitignore", "*\n")
+        self.assertEqual(self.agy_decision("write_file", {"Path": note, "Content": "x"})[0], "allow")
+        self.assertEqual(self.agy_decision("edit_file", {"Path": note, "Target": "x", "Replacement": "y"})[0], "allow")
+        self.assertEqual(self.agy_decision("write_file", {"Path": str(project / "src/app.ts"), "Content": "x"})[0], "deny")
+
+    def test_run_command_enforces_shell_dispatch_and_close_rules(self):
+        for cmd in ["git commit -m x", "gh pr merge 5 --squash", "pnpm install",
+                    "orca worktree rm --worktree 'id:r::/tmp/w' --force",
+                    "orca automations create --name w --bot 海豚 --once --by 2026-12-20T09:00:00+08:00 --prompt x"]:
+            self.assertEqual(self.agy_decision("run_command", {"CommandLine": cmd})[0], "deny", cmd)
+        for cmd in ["git log --oneline", "gh pr view 5 --json state",
+                    "python3 -I .claude/hooks/worker_watch.py report",
+                    "orca automations create --name w --bot 海豚 --once --by 2026-12-20T09:00:00+08:00 --prompt x --item 4"]:
+            self.assertEqual(self.agy_decision("run_command", {"CommandLine": cmd})[0], "allow", cmd)
+        brief = self.write_brief(GOOD_SHIP)
+        self.assertEqual(self.agy_decision("run_command", {"CommandLine": "orca orchestration worker-start --spec-file %s --agent antigravity" % brief})[0], "deny")
+        self.assertEqual(self.agy_decision("run_command", {"CommandLine": "orca orchestration worker-start --spec-file %s --item 12 --agent antigravity" % brief})[0], "allow")
+
+    def test_manage_task_checks_send_input_and_allows_other_actions(self):
+        self.assertEqual(self.agy_decision("manage_task", {"Action": "list"})[0], "allow")
+        self.assertEqual(self.agy_decision("manage_task", {"Action": "status", "TaskId": "t1"})[0], "allow")
+        self.assertEqual(self.agy_decision("manage_task", {"Action": "kill", "TaskId": "t1"})[0], "allow")
+        self.assertEqual(self.agy_decision("manage_task", {"Action": "send_input", "TaskId": "t1", "Input": "git status\n"})[0], "allow")
+        self.assertEqual(self.agy_decision("manage_task", {"Action": "send_input", "TaskId": "t1", "Input": "git push\n"})[0], "deny")
+        self.assertEqual(self.agy_decision("manage_task", {"Action": "send_input", "TaskId": "t1", "Input": "rm .agents/hooks.json\n"})[0], "deny")
+
+    def test_conflicting_builtin_tools_are_always_denied_even_under_exception(self):
+        disallowed = ["invoke_subagent", "define_subagent", "manage_subagents", "send_message",
+                      "run_workflow", "swarm", "ask_question", "schedule"]
+        for tool in disallowed:
+            self.assertEqual(self.agy_decision(tool, {})[0], "deny", tool)
+        res = self.agy_guard("prompt", {"hookEventName": "PreInvocation", "invocationNum": 0, "lastUserInput": "海豚亲手：试试"})
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(json.loads(res.stdout), {})
+        for tool in disallowed:
+            self.assertEqual(self.agy_decision(tool, {})[0], "deny", tool)
+
+    def test_captain_exception_via_pre_invocation_and_stop(self):
+        target = {"Path": "/tmp/some-project/notes.txt", "Content": "hi"}
+        self.assertEqual(self.agy_decision("write_file", target)[0], "deny")
+        res = self.agy_guard("prompt", {"hookEventName": "PreInvocation", "invocationNum": 0,
+                                        "lastUserInput": "海豚亲手：把 /tmp/some-project/notes.txt 改成 hi"})
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(json.loads(res.stdout), {})
+        self.assertEqual(self.agy_decision("write_file", target)[0], "allow")
+        self.assertEqual(self.agy_decision("run_command", {"CommandLine": "git commit -m x"})[0], "allow")
+        # Subsequent LLM invocations within the same turn do not disarm the exception.
+        follow = self.agy_guard("prompt", {"hookEventName": "PreInvocation", "invocationNum": 1, "lastUserInput": ""})
+        self.assertEqual(follow.returncode, 0)
+        self.assertEqual(json.loads(follow.stdout), {})
+        self.assertEqual(self.agy_decision("write_file", target)[0], "allow")
+        # Protected guard files stay closed even under the exception.
+        for protected in [".agents/hooks.json", ".claude/settings.json", ".codex/hooks.json"]:
+            self.assertEqual(self.agy_decision("write_file", {"Path": str(self.home / protected), "Content": "{}"})[0], "deny", protected)
+        # Stop ends the exception and emits valid Antigravity Stop output.
+        stop = self.agy_guard("stop", {"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"})
+        self.assertEqual(stop.returncode, 0)
+        self.assertEqual(json.loads(stop.stdout), {"decision": "stop"})
+        self.assertEqual(self.agy_decision("write_file", target)[0], "deny")
+        # A normal user turn disarms any lingering exception.
+        self.agy_guard("prompt", {"hookEventName": "PreInvocation", "invocationNum": 0, "lastUserInput": "海豚亲手：改一下"})
+        self.agy_guard("prompt", {"hookEventName": "PreInvocation", "invocationNum": 0, "lastUserInput": "worker 回报：完成了"})
+        self.assertEqual(self.agy_decision("write_file", target)[0], "deny")
+
+    def test_agents_hooks_file_can_be_viewed_but_not_changed_from_shell_or_any_agent(self):
+        for cmd in ["cat .agents/hooks.json", "ls -la .agents"]:
+            self.assertEqual(self.agy_decision("run_command", {"CommandLine": cmd})[0], "allow", cmd)
+            self.assertEqual(self.decision("Bash", {"command": cmd})[0], "allow", cmd)
+        for cmd in ["rm .agents/hooks.json", "echo '{}' > .agents/hooks.json",
+                    "cp /tmp/x .agents/hooks.json", "sed -i '' 's/a/b/' .agents/hooks.json",
+                    "python3 -c 'open(\".agents/hooks.json\", \"w\")'",
+                    "rm .agents/.dolphin-installed"]:
+            self.assertEqual(self.agy_decision("run_command", {"CommandLine": cmd})[0], "deny", cmd)
+            self.assertEqual(self.decision("Bash", {"command": cmd})[0], "deny", cmd)
+        # Claude/Codex tools cannot edit .agents/hooks.json either, even under the exception.
+        self.guard("prompt", {"prompt": "海豚亲手：改一下"})
+        self.assertEqual(self.decision("Write", {"file_path": str(self.home / ".agents/hooks.json")})[0], "deny")
+        self.assertEqual(self.decision("apply_patch", {"command": patch("*** Update File: .agents/hooks.json", "@@", "+x")})[0], "deny")
+
+
 def patch(*lines):
     return "\n".join(["*** Begin Patch", *lines, "*** End Patch"]) + "\n"
 

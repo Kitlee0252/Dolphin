@@ -32,9 +32,9 @@ adapters/orca/install.sh --check          # 只检查家目录是否和仓库一
 
 安装是单向的：仓库 → 家目录。
 
-- 覆盖：`SOUL.md`、`skills/dolphin-*/`、`.claude/hooks/`、`.claude/settings.json`、`.codex/hooks.json`、`.codex/config.toml`。
+- 覆盖：`SOUL.md`、`skills/dolphin-*/`、`.claude/hooks/`、`.claude/settings.json`、`.codex/hooks.json`、`.codex/config.toml`、`.agents/hooks.json`。
 - 只在缺失时创建，从不覆盖：`data/`（包括启动记忆预算 `data/startup-memory-budget`，默认 7500）。
-- 从不碰：Orca 自己的 `AGENTS.md`、`CLAUDE.md`、`bot.json`，以及 `MEMORY.md`、`memory/`、`.claude/settings.local.json`。
+- 从不碰：Orca 自己的 `AGENTS.md`、`CLAUDE.md`、`bot.json`、`.agents/skills`，以及 `MEMORY.md`、`memory/`、`.claude/settings.local.json`。
 
 安装的设置只作用于海豚自己的会话：关掉 Claude Code 自动记忆（只留 Orca 的 `MEMORY.md`）、内置技能，以及 `Agent`、`AskUserQuestion`、`ScheduleWakeup`、`ReportFindings`、`ListAgents` 这几个工具。
 
@@ -90,24 +90,37 @@ orca automations create --name 'Dolphin worker watch' --bot <海豚的名字> --
 
 上面两条定时任务里，第一条的 `--agent claude` 换成 `--agent codex`；第二条在对话里运行，不带 `--agent`，照抄即可。
 
+## 让 bot 跑在 Antigravity（agy）上
+
+同一次安装就够：`.agents/hooks.json` 运行的就是装在 `.claude/hooks/` 里的那几个脚本，不需要手动信任钩子，新开对话即生效。
+
+和 Claude Code 上不一样的地方：
+
+- 改文件用 `write_file` / `edit_file`，跑命令用 `run_command`（发给后台任务的 `manage_task` `send_input` 也由守卫检查），规则和保护范围相同，并保护 `.agents/`。
+- Antigravity CLI 没有工作区级的 `settings.json` 来隐藏工具或关掉内置技能；和海豚职责冲突的内置工具（`invoke_subagent`、`define_subagent`、`manage_subagents`、`send_message`、`run_workflow`、`swarm`、`ask_question`、`schedule`）由 `PreToolUse` 守卫直接拒绝。
+- `SessionStart` 在新开对话时把 4 个常备文件放进上下文；压缩对话后 Antigravity 不重跑 `SessionStart`，海豚按 `SOUL.md` 约定在缺文件时现读。
+- 一轮因断线或服务器错误中断时，Antigravity 没有 `StopFailure` 异步续接钩子，**要等人来续**。
+
+上面两条定时任务里，第一条的 `--agent claude` 换成 `--agent antigravity`；第二条在对话里运行，不带 `--agent`，照抄即可。
+
 ## 机制强制的部分
 
 新开、清空和压缩后的对话里，`data/captain.md`、`data/grants.md`、`data/learnings.md`、`data/projects.md` 由 `adapters/orca/hooks/restore_standing.py` 放进上下文（续上旧对话时历史里已有，不再放）；读不到会明说，单个文件超出钩子的 10,000 字符上限时只放开头并明说要读全文。
 
 必须每次都发生的事不靠海豚记得，由 `adapters/orca/hooks/guard.py` 在海豚自己的会话里强制：
 
-- 海豚只能写自己家目录的 `data/`、`memory/`、`MEMORY.md`，以及已登记项目的 `.dolphin/`（先要有只含 `*` 的 `.dolphin/.gitignore`）；项目文件、`SOUL.md`、`skills/`、`.claude/`、`.codex/` 一律拒绝。
+- 海豚只能写自己家目录的 `data/`、`memory/`、`MEMORY.md`，以及已登记项目的 `.dolphin/`（先要有只含 `*` 的 `.dolphin/.gitignore`）；项目文件、`SOUL.md`、`skills/`、`.claude/`、`.codex/`、`.agents/` 一律拒绝。
 - 海豚不亲手跑会改动仓库或线上的命令（git 提交推送合并、gh 改动、包管理、部署）；读命令照常。
 - 派 worker 必须挂事项、用任务书文件，任务书要通过 `brief_check`；ship 代码任务书必须原样带上船长的编码原则，以及与交付方式对应的完成定义（`definition-of-done.md` 的那一节）。
 - ship 事项关闭（`orca bot item done`）前，任务书里的 `Landed:` 行要通过 `done_check landed`；ship 事项不许强制关闭。改动海豚自己的（任务书写 `Project: Dolphin`），还要先在 `data/self-change-ledger.md` 的"已改"里记上这个事项号。
 - 任何事项关闭前，它的 worker 新建的工作区都要已经删掉（`orca worktree rm`，窗口随之关闭）；读不到 worker 记录按失败处理。强制删除工作区（`--force`）要船长的话。
-- 海豚可以运行装在 `.claude/hooks/` 里的核对脚本（brief_check、done_check、stow_budget、worker_watch），也可以查看守卫和设置文件（包括 `.codex/` 里的）、在 orca 的文字参数里提到它们的路径，但不能改它们或守卫的任何文件。这一条只拦明显的误操作，不防刻意绕过。
+- 海豚可以运行装在 `.claude/hooks/` 里的核对脚本（brief_check、done_check、stow_budget、worker_watch），也可以查看守卫和设置文件（包括 `.codex/` 和 `.agents/` 里的）、在 orca 的文字参数里提到它们的路径，但不能改它们或守卫的任何文件。这一条只拦明显的误操作，不防刻意绕过。
 - 一次性等待必须挂在事项上。
 - 船长当场的例外：船长消息里有一行以"海豚亲手"开头，这一轮放行；一轮结束即失效，守卫自己的文件始终不放行。
 
 守卫是兜底，不是全部：Bash 命令无法被穷举，判断仍然靠 SOUL 和技能。
 
-中断后自动续上：Orca 自己会在额度恢复时续上额度用完的 chat（设置"额度用完后自动继续"，默认开），也会自动续额度用完的 worker、出错的 worker 续一次；但 chat 的一轮因断线或服务器错误失败时，Orca 等人来续。这一块由 `adapters/orca/hooks/resume_after_error.py`（Claude Code 的 StopFailure 钩子，照 FirstMate 的做法）补上：把海豚叫醒、从断点继续；连续出错时每 5 分钟最多叫醒一次，但从不丢掉；额度用完交给 Orca，登录、计费、请求错误这类要人处理的不续。Codex 上没有这个钩子，断线或服务器错误中断的那一轮等人来续。Orca 上报的 worker 停下由 dolphin-supervise 技能处理。
+中断后自动续上：Orca 自己会在额度恢复时续上额度用完的 chat（设置"额度用完后自动继续"，默认开），也会自动续额度用完的 worker、出错的 worker 续一次；但 chat 的一轮因断线或服务器错误失败时，Orca 等人来续。这一块由 `adapters/orca/hooks/resume_after_error.py`（Claude Code 的 StopFailure 钩子，照 FirstMate 的做法）补上：把海豚叫醒、从断点继续；连续出错时每 5 分钟最多叫醒一次，但从不丢掉；额度用完交给 Orca，登录、计费、请求错误这类要人处理的不续。Codex 和 Antigravity 上没有这个钩子，断线或服务器错误中断的那一轮等人来续。Orca 上报的 worker 停下由 dolphin-supervise 技能处理。
 
 ## 改动海豚
 

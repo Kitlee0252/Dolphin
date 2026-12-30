@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Dolphin's guard for its own Orca bot session (Claude Code and Codex hooks).
+"""Dolphin's guard for its own Orca bot session (Claude Code, Codex, and Antigravity hooks).
 
 Installed to <bot home>/.claude/hooks/guard.py; the bot home is two levels up.
 
-  guard.py pre-tool   PreToolUse: Dolphin commands, it does not execute.
-  guard.py prompt     UserPromptSubmit: arm the captain's one-turn exception.
-  guard.py stop       Stop: the exception ends with the turn.
+  guard.py [--agy] pre-tool   PreToolUse: Dolphin commands, it does not execute.
+  guard.py [--agy] prompt     UserPromptSubmit / PreInvocation: arm the captain's one-turn exception.
+  guard.py [--agy] stop       Stop: the exception ends with the turn.
 
-Claude Code edits files with Edit or Write; Codex with apply_patch, every path of
-which is judged the same way.
+Claude Code edits files with Edit or Write; Codex with apply_patch (every path of
+which is judged the same way); Antigravity (agy) with write_file or edit_file,
+runs commands with run_command, and sends background task input with manage_task.
 
 The exception is armed only by a line in the captain's message that starts with
 EXCEPTION_MARKER; any other prompt (worker mail, automation wake) disarms it.
@@ -33,8 +34,19 @@ HOME = HOOKS_DIR.parents[1]
 TOKEN = HOOKS_DIR.parent / "state" / "allow-turn"
 EXCEPTION_MARKER = "海豚亲手"
 WRITABLE = [HOME / "data", HOME / "memory", HOME / "MEMORY.md"]
-PROTECTED = [HOME / ".claude", HOME / ".codex"]
+PROTECTED = [HOME / ".claude", HOME / ".codex", HOME / ".agents"]
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+AGY_EDIT_TOOLS = {"write_file", "edit_file"}
+AGY_DISALLOWED = {
+    "invoke_subagent": "派 worker 请用 orca orchestration worker-start，不用 Antigravity 自带子 agent。",
+    "define_subagent": "派 worker 请用 orca orchestration worker-start，不用 Antigravity 自带子 agent。",
+    "manage_subagents": "管理 worker 请用 orca orchestration，不用 Antigravity 自带子 agent。",
+    "send_message": "给 worker 发消息请用 orca orchestration send/reply，不用 Antigravity 自带消息工具。",
+    "run_workflow": "多步任务派 worker 或常驻 bot 做，不用 Antigravity 自带 workflow。",
+    "swarm": "多任务并行请通过 orca orchestration 派 worker，不用 Antigravity 自带 swarm。",
+    "ask_question": "只有船长能做的决定请用 Orca 决定卡片（orca bot item set --status needs-you --ask ...），不用对话内提问工具。",
+    "schedule": "等待和定时必须走 Orca 定时任务（orca automations create --once ... --item <n>），不用会话内定时器。",
+}
 PATCH_HEADER = re.compile(r"\*\*\* (Add File|Delete File|Update File|Move to): (.+)")
 PATCH_PROGRAMS = {"apply_patch", "applypatch"}
 DOD_FILE = HOME / "skills" / "dolphin-dispatch" / "definition-of-done.md"
@@ -73,7 +85,7 @@ MUTATING = [
     (re.compile(r"^wrangler\s+(?:deploy|publish|delete|secret|d1\s+migrations\s+apply)\b"), "部署命令"),
     (re.compile(r"^vercel\b"), "部署命令"),
 ]
-GUARD_STATE = re.compile(r"\.claude/(?:state|hooks|settings)|\.codex/(?:hooks|config)|allow-turn")
+GUARD_STATE = re.compile(r"\.claude/(?:state|hooks|settings)|\.codex/(?:hooks|config)|\.agents/(?:hooks|\.dolphin-installed)|allow-turn")
 PROTECTED_PATH = re.compile(GUARD_STATE.pattern + r"|(?<![\w.-])SOUL\.md(?![\w.-])|(?<![\w.-])skills/")
 SEPARATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
 PREFIXES = {"sudo", "env", "command", "time", "nohup", "exec", "do"}
@@ -116,7 +128,10 @@ def simple_commands(command):
     return cleaned
 
 
-def deny(reason):
+def deny(reason, agy=False):
+    if agy:
+        print(json.dumps({"decision": "deny", "reason": reason}, ensure_ascii=False))
+        return 0
     print(json.dumps({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -124,6 +139,12 @@ def deny(reason):
             "permissionDecisionReason": reason,
         }
     }, ensure_ascii=False))
+    return 0
+
+
+def allow(agy=False):
+    if agy:
+        print(json.dumps({"decision": "allow"}))
     return 0
 
 
@@ -182,7 +203,7 @@ def edit_refusal(raw, tool_input, cwd):
         return None
     return (
         "守卫：海豚只指挥不执行，只能写自己家目录的 data/、memory/、MEMORY.md 和已登记项目的 .dolphin/。"
-        "%s 不在其中：项目改动派 worker 去做；SOUL.md、skills/、.claude/ 和 .codex/ 改动走 dolphin-self-change。" % path
+        "%s 不在其中：项目改动派 worker 去做；SOUL.md、skills/、.claude/、.codex/ 和 .agents/ 改动走 dolphin-self-change。" % path
     )
 
 
@@ -192,6 +213,17 @@ def check_edit(tool_input, cwd):
         return deny("守卫：编辑请求没有文件路径。")
     reason = edit_refusal(raw, tool_input, cwd)
     return deny(reason) if reason else 0
+
+
+def check_agy_edit(tool, tool_input, cwd, agy=True):
+    raw = tool_input.get("Path")
+    if not isinstance(raw, str) or not raw:
+        return deny("守卫：编辑请求没有文件路径。", agy=agy)
+    whole = {"content": tool_input["Content"]} if (
+        tool == "write_file" and "Content" in tool_input and not tool_input.get("Append")
+    ) else {}
+    reason = edit_refusal(raw, whole, cwd)
+    return deny(reason, agy=agy) if reason else allow(agy)
 
 
 def patch_writes(patch):
@@ -404,84 +436,135 @@ def check_item_done(tokens):
     return None
 
 
-def check_bash(command, cwd):
+def check_bash(command, cwd, agy=False):
     shown = QUIET.sub("", command)
     if any(PROTECTED_PATH.search(seg) and RUNS_INPUT.search(seg)
            for seg in re.split(r"&&|\|\||[;\n]", shown)):
-        return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。")
+        return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。", agy=agy)
     for tokens in simple_commands(shown):
         if writes_protected(tokens, cwd):
-            return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。")
+            return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。", agy=agy)
     for tokens in simple_commands(command):
         program = tokens[0]
         if program in PATCH_PROGRAMS:
-            return deny("守卫：改文件直接用 apply_patch 工具，不从 shell 里运行它。")
+            return deny("守卫：改文件直接用 apply_patch 工具，不从 shell 里运行它。", agy=agy)
         if program == "orca" and "--help" in tokens:
             continue
         if program == "orca" and tokens[1:4] == ["bot", "item", "done"]:
             reason = check_item_done(tokens)
             if reason:
-                return deny(reason)
+                return deny(reason, agy=agy)
         if program == "orca" and "worker-start" in tokens:
             reason = check_dispatch(tokens, cwd)
             if reason:
-                return deny(reason)
+                return deny(reason, agy=agy)
         if program == "orca" and tokens[1:3] == ["worktree", "rm"] and "--force" in tokens and not TOKEN.exists():
-            return deny("守卫：强制删除工作区会丢掉未提交的改动，这是丢弃未落地的工作，要船长对这一件事的话。")
+            return deny("守卫：强制删除工作区会丢掉未提交的改动，这是丢弃未落地的工作，要船长对这一件事的话。", agy=agy)
         if program == "orca" and "automations" in tokens and "create" in tokens and "--once" in tokens:
             if option(tokens, "--item") is None:
-                return deny("守卫：一次性等待是一个约定，必须用 --item 挂到事项上，让它由记录关闭。")
+                return deny("守卫：一次性等待是一个约定，必须用 --item 挂到事项上，让它由记录关闭。", agy=agy)
         if tokens[:3] == ["npx", "--no-install", "wrangler"]:
             tokens = tokens[2:]
         line = " ".join(tokens)
         for pattern, label in MUTATING:
             if pattern.search(line) and not TOKEN.exists():
-                return deny("守卫：海豚不亲手执行%s。派 worker 去做；需要船长的话就先出决定卡片。" % label)
-    return 0
+                return deny("守卫：海豚不亲手执行%s。派 worker 去做；需要船长的话就先出决定卡片。" % label, agy=agy)
+    return allow(agy)
 
 
-def pre_tool(event):
-    tool = event.get("tool_name", "")
-    tool_input = event.get("tool_input") or {}
+def pre_tool(event, agy=False):
+    if not isinstance(event, dict):
+        return deny("守卫：读不懂钩子输入，按失败处理。", agy=agy)
+    is_agy = agy or ("toolCall" in event) or ("hookEventName" in event)
+    if is_agy:
+        call = event.get("toolCall")
+        if not isinstance(call, dict):
+            return deny("守卫：读不懂钩子工具调用，按失败处理。", agy=True)
+        tool = call.get("name", "")
+        tool_input = call.get("args")
+        if tool_input is None:
+            tool_input = {}
+        if not isinstance(tool_input, dict):
+            return deny("守卫：读不懂钩子工具参数，按失败处理。", agy=True)
+    else:
+        tool = event.get("tool_name", "")
+        tool_input = event.get("tool_input") or {}
     cwd = event.get("cwd") or str(HOME)
+    if tool in AGY_DISALLOWED:
+        return deny("守卫：" + AGY_DISALLOWED[tool], agy=is_agy)
     if tool in EDIT_TOOLS:
         return check_edit(tool_input, cwd)
+    if tool in AGY_EDIT_TOOLS:
+        return check_agy_edit(tool, tool_input, cwd, agy=is_agy)
     if tool == "apply_patch":
         return check_patch(tool_input, cwd)
     if tool == "Bash":
-        return check_bash(tool_input.get("command", ""), cwd)
-    return 0
+        return check_bash(tool_input.get("command", ""), cwd, agy=is_agy)
+    if tool == "run_command":
+        command = tool_input.get("CommandLine")
+        if not isinstance(command, str):
+            return deny("守卫：读不懂命令内容，按失败处理。", agy=is_agy)
+        return check_bash(command, cwd, agy=is_agy)
+    if tool == "manage_task":
+        if tool_input.get("Action") == "send_input":
+            text = tool_input.get("Input")
+            if not isinstance(text, str):
+                return deny("守卫：读不懂发给后台任务的输入，按失败处理。", agy=is_agy)
+            return check_bash(text, cwd, agy=is_agy)
+        return allow(is_agy)
+    return allow(is_agy)
 
 
-def prompt(event):
-    text = event.get("prompt") or ""
+def set_exception(text):
     armed = any(line.strip().startswith(EXCEPTION_MARKER) for line in text.splitlines())
     if armed:
         TOKEN.parent.mkdir(parents=True, exist_ok=True)
         TOKEN.write_text("armed by the captain's message for this turn\n", encoding="utf-8")
     elif TOKEN.exists():
         TOKEN.unlink()
+
+
+def prompt(event, agy=False):
+    is_agy = agy or (isinstance(event, dict) and event.get("hookEventName") == "PreInvocation")
+    if is_agy:
+        if isinstance(event, dict) and event.get("invocationNum", 0) == 0:
+            set_exception(event.get("lastUserInput") or "")
+        print("{}")
+        return 0
+    set_exception((event.get("prompt") if isinstance(event, dict) else "") or "")
     return 0
 
 
-def stop(_event):
+def stop(event, agy=False):
+    is_agy = agy or (isinstance(event, dict) and event.get("hookEventName") == "Stop")
     if TOKEN.exists():
         TOKEN.unlink()
+    if is_agy:
+        print(json.dumps({"decision": "stop"}))
     return 0
 
 
 def main(argv):
+    agy = False
+    if argv and argv[0] == "--agy":
+        agy = True
+        argv = argv[1:]
     handlers = {"pre-tool": pre_tool, "prompt": prompt, "stop": stop}
     if len(argv) != 1 or argv[0] not in handlers:
-        print("usage: guard.py pre-tool|prompt|stop", file=sys.stderr)
+        print("usage: guard.py [--agy] pre-tool|prompt|stop", file=sys.stderr)
         return 2
+    mode = argv[0]
     try:
         event = json.load(sys.stdin)
     except ValueError as error:
-        if argv[0] == "pre-tool":
-            return deny("守卫：读不懂钩子输入（%s），按失败处理。" % error)
+        if mode == "pre-tool":
+            return deny("守卫：读不懂钩子输入（%s），按失败处理。" % error, agy=agy)
+        if agy and mode == "prompt":
+            print("{}")
+        elif agy and mode == "stop":
+            print(json.dumps({"decision": "stop"}))
         return 0
-    return handlers[argv[0]](event)
+    return handlers[mode](event, agy=agy)
 
 
 if __name__ == "__main__":
