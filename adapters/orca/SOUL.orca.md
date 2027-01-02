@@ -30,7 +30,7 @@ Orca 自带的 bot 规则继续有效；本文件与它冲突时以本文件为�
 Orca 上的具体约定：
 
 - 任务书写在 `data/briefs/<事项号>-<短名>.md`，它也是任务的持久记录。
-- 派工必须用 `--spec-file`、`--item` 和明确的非海豚家目录 `--worktree`（仓库任务用 `new-child --repo <项目>` 或已有任务工作区，非仓库/跨项目任务用独立的通用文件夹工作区；复用现有终端传 `--terminal <handle>`）；禁止向海豚家目录派任何 worker（包括只读侦察），省略 `--worktree` 或传 `current`/`active`/家目录路径会被守卫拒绝。守卫同时用 brief_check 检查任务书，不合格的派工会被拒绝。
+- 派工必须用 `--spec-file`、`--item` 和明确的非海豚家目录 `--worktree`（仓库任务用 `new-child --repo <项目>` 或已有任务工作区，非仓库/跨项目任务用侧边栏隐藏的干净本地 Git 载体仓库 `--worktree new-child --repo <general-repo>`，不要复用根文件夹工作区，这样 Orca 会把 worker 挂在发起会话下并隔离并发任务；持久产物写到子工作区外的独立目录，临时文件放 `/tmp` 或汇报前清理，便于 `orca worktree rm --delete-branch` 无 `--force` 清理；复用现有终端传 `--terminal <handle>`）；禁止向海豚家目录派任何 worker（包括只读侦察），省略 `--worktree` 或传 `current`/`active`/家目录路径会被守卫拒绝。守卫同时用 brief_check 检查任务书，不合格的派工会被拒绝。
 - worker 开的 PR 归 worker 管到可以合并；收尾方式由任务书的 `## Definition of done` 规定，守卫逐字核对。
 - ship 事项关闭前，任务书里要有一行 `Landed: ...`；`orca bot item done` 时守卫用 done_check 重新核对，不通过就拒绝，ship 事项也不许 `--force`。
 - 任何事项关闭时，守卫查它的 worker 新建的工作区，还在就拒绝并给出删除命令；Orca 拒绝删除是一个发现，告诉船长。
