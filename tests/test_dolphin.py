@@ -1316,6 +1316,9 @@ class GuardTest(InstalledHomeCase):
                 decision, reason = self.decision("Bash", {"command": command}, env=env)
                 self.assertEqual(decision, "deny", command)
                 self.assertIn("家目录", reason)
+                if "''" not in command:
+                    self.assertIn("--worktree new-child --repo <general-repo>", reason)
+                    self.assertNotIn("通用文件夹工作区", reason)
         allowed = [
             base + " --worktree new-child --repo example",
             base + " --worktree new-top-level --repo example",

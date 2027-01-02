@@ -275,11 +275,11 @@ def worktree_refusal(tail, cwd):
     if worktree is None:
         if option(tail, "--terminal"):
             return None
-        return "不能把新 worker 派进海豚家目录：省略 --worktree 会落进海豚家目录，仓库任务用 --worktree new-child --repo <项目>，非仓库/跨项目任务用独立的通用文件夹工作区，复用现有终端传 --terminal <handle>"
+        return "不能把新 worker 派进海豚家目录：省略 --worktree 会落进海豚家目录，仓库任务用 --worktree new-child --repo <项目>，非仓库/跨项目任务用隐藏的干净本地 Git 载体仓库 --worktree new-child --repo <general-repo>，复用现有终端传 --terminal <handle>"
     if not worktree:
         return "不能把新 worker 派进海豚家目录：--worktree 不能为空"
     if worktree in ("current", "active"):
-        return "不能用 --worktree %s 把新 worker 派进海豚家目录，仓库任务用 --worktree new-child --repo <项目>，非仓库/跨项目任务用独立的通用文件夹工作区" % worktree
+        return "不能用 --worktree %s 把新 worker 派进海豚家目录，仓库任务用 --worktree new-child --repo <项目>，非仓库/跨项目任务用隐藏的干净本地 Git 载体仓库 --worktree new-child --repo <general-repo>" % worktree
     if worktree in ("new-child", "new-top-level"):
         return None
     raw = worktree
@@ -299,7 +299,7 @@ def worktree_refusal(tail, cwd):
         candidate = Path(cwd) / candidate
     resolved = candidate.resolve()
     if resolved == HOME or inside(resolved, HOME):
-        return "不能把新 worker 派进海豚家目录（%s），仓库任务用 --worktree new-child --repo <项目>，非仓库/跨项目任务用独立的通用文件夹工作区" % resolved
+        return "不能把新 worker 派进海豚家目录（%s），仓库任务用 --worktree new-child --repo <项目>，非仓库/跨项目任务用隐藏的干净本地 Git 载体仓库 --worktree new-child --repo <general-repo>" % resolved
     return None
 
 
