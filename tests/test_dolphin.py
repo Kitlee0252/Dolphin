@@ -1047,6 +1047,24 @@ class AntigravityGuardTest(InstalledHomeCase):
         self.assertEqual(self.decision("Write", {"file_path": str(self.home / ".agents/hooks.json")})[0], "deny")
         self.assertEqual(self.decision("apply_patch", {"command": patch("*** Update File: .agents/hooks.json", "@@", "+x")})[0], "deny")
 
+    def test_external_agents_paths_allowed_in_run_command(self):
+        for cmd in [
+            "python3 -I /Users/example/.orca/bots/other-bot/.agents/hooks/guard.py pre-tool > /tmp/out.txt",
+            "cp ~/.agents/skills/example/SKILL.md /tmp/out.md",
+            "cat ~/.agents/skills/example/SKILL.md | python3 -c 'import sys; print(len(sys.stdin.read()))'",
+            "ln -s /Users/example/.agents/skills/example /tmp/example-skill",
+        ]:
+            with self.subTest(command=cmd):
+                self.assertEqual(self.agy_decision("run_command", {"CommandLine": cmd})[0], "allow", cmd)
+        for cmd in [
+            "echo '{}' > %s/.agents/hooks.json" % self.home,
+            "echo '{}' > ./.agents/hooks.json",
+            "rm %s/.agents/.dolphin-installed" % self.home,
+            "cp /Users/example/.agents/skills/example/SKILL.md %s/.agents/hooks.json" % self.home,
+        ]:
+            with self.subTest(command=cmd):
+                self.assertEqual(self.agy_decision("run_command", {"CommandLine": cmd})[0], "deny", cmd)
+
 
 def patch(*lines):
     return "\n".join(["*** Begin Patch", *lines, "*** End Patch"]) + "\n"
@@ -1386,6 +1404,44 @@ class GuardTest(InstalledHomeCase):
             "ls skills/ | xargs rm",
             "python3 -c 'open(\"skills/dolphin-dispatch/SKILL.md\", \"w\")'",
             "python3 -c 'import shutil; shutil.copy(\"/tmp/x\", \"skills/dolphin-dispatch/SKILL.md\")'",
+        ])
+
+    def test_external_protected_paths_allowed_but_own_home_stays_blocked(self):
+        alias = self.tmp / "home-alias"
+        alias.symlink_to(self.home)
+        self.assert_bash("allow", [
+            "python3 -I /Users/example/.orca/bots/other-bot/.agents/hooks/guard.py pre-tool > /tmp/out.txt",
+            "python3 -c 'print(open(\"/Users/example/.orca/bots/other-bot/.agents/hooks/guard.py\").read())' > /tmp/out.txt",
+            "python3 -c 'open(\"/tmp/out.txt\", \"w\").write(open(\"/Users/example/.orca/bots/other-bot/.agents/hooks/guard.py\").read())'",
+            "cp ~/.agents/skills/example/SKILL.md /tmp/out.md",
+            "ln -s /Users/example/.agents/skills/example /tmp/example-skill",
+            "cat ~/.agents/skills/example/SKILL.md | python3 -c 'import sys; print(len(sys.stdin.read()))'",
+            "cat /Users/example/.agents/skills/example/SKILL.md | sh",
+            "echo x > /Users/example/.agents/skills/example/SKILL.md",
+            "touch /Users/example/.orca/bots/other-bot/.agents/.dolphin-installed",
+            "ls -la ~/.agents/skills",
+            "cp /Users/example/other-bot/.claude/settings.json /tmp/s.json",
+            "echo x > /Users/example/other-bot/.codex/hooks.json",
+            "cp /Users/example/other-project/skills/demo/SKILL.md /tmp/demo.md",
+            "echo x > /Users/example/other-project/SOUL.md",
+        ])
+        self.assert_bash("deny", [
+            "echo x > .agents/hooks.json",
+            "echo x > ./.agents/hooks.json",
+            "echo x > data/../.agents/hooks.json",
+            "echo x > %s/.agents/hooks.json" % self.home,
+            "echo x > %s/data/../.agents/hooks.json" % self.home,
+            "rm %s/.agents/.dolphin-installed" % self.home,
+            "echo x > %s/.agents/hooks.json" % alias,
+            "rm %s/.agents/.dolphin-installed" % alias,
+            "cp /Users/example/.agents/skills/example/SKILL.md %s/.agents/hooks.json" % self.home,
+            "cp /Users/example/.agents/skills/example/SKILL.md %s/skills/example/SKILL.md" % self.home,
+            "python3 -c 'open(\"%s/.agents/hooks.json\", \"w\").write(open(\"/Users/example/.agents/skills/example\").read())'" % self.home,
+            "echo x > %s/.claude/settings.json" % self.home,
+            "rm %s/.codex/hooks.json" % self.home,
+            "cp /tmp/x %s/skills/dolphin-dispatch/SKILL.md" % self.home,
+            "echo x > %s/SOUL.md" % self.home,
+            "touch /tmp/allow-turn",
         ])
 
     def test_readonly_checks_and_notes_naming_protected_files_are_allowed(self):

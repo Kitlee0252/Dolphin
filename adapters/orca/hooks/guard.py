@@ -87,6 +87,7 @@ MUTATING = [
 ]
 GUARD_STATE = re.compile(r"\.claude/(?:state|hooks|settings)|\.codex/(?:hooks|config)|\.agents/(?:hooks|\.dolphin-installed)|allow-turn")
 PROTECTED_PATH = re.compile(GUARD_STATE.pattern + r"|(?<![\w.-])SOUL\.md(?![\w.-])|(?<![\w.-])skills/")
+PATH_TOKEN_BEFORE = re.compile(r"[^\s'\"`;|&<>()=:]+$")
 SEPARATORS = {"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"}
 PREFIXES = {"sudo", "env", "command", "time", "nohup", "exec", "do"}
 
@@ -304,6 +305,24 @@ def check_dispatch(tokens, cwd):
     return None
 
 
+def has_protected_path(pattern, text):
+    """True when pattern matches allow-turn, a relative path, or a path inside HOME."""
+    for match in pattern.finditer(text):
+        if match.group(0) == "allow-turn":
+            return True
+        prefix = PATH_TOKEN_BEFORE.search(text[:match.start()])
+        candidate = (prefix.group(0) if prefix else "") + match.group(0)
+        if candidate.startswith("/"):
+            if inside(Path(candidate).resolve(), HOME):
+                return True
+        elif candidate.startswith("~/"):
+            if inside(Path(candidate).expanduser().resolve(), HOME):
+                return True
+        else:
+            return True
+    return False
+
+
 def runs_check_script(tokens, cwd):
     """True when the simple command only runs one of the RUNNABLE check scripts."""
     if tokens[0] not in PYTHONS:
@@ -317,7 +336,7 @@ def runs_check_script(tokens, cwd):
     script = script.resolve()
     if script.parent != HOOKS_DIR or script.name not in RUNNABLE:
         return False
-    return not any(PROTECTED_PATH.search(t) for t in args[1:])
+    return not any(has_protected_path(PROTECTED_PATH, t) for t in args[1:])
 
 
 def writes_protected(tokens, cwd):
@@ -325,10 +344,10 @@ def writes_protected(tokens, cwd):
     if runs_check_script(tokens, cwd):
         return False
     line = " ".join(tokens)
-    if not PROTECTED_PATH.search(line):
+    if not has_protected_path(PROTECTED_PATH, line):
         return False
     program = tokens[0]
-    if any(set(t) <= set("<>|&012") and ">" in t and PROTECTED_PATH.search(nxt)
+    if any(set(t) <= set("<>|&012") and ">" in t and has_protected_path(PROTECTED_PATH, nxt)
            for t, nxt in zip(tokens, tokens[1:])):
         return True
     if program in WRITERS:
@@ -336,12 +355,12 @@ def writes_protected(tokens, cwd):
     if program == "sed" and any(t.startswith(("-i", "--in-place")) for t in tokens[1:]):
         return True
     if program in PYTHONS:
-        return bool(GUARD_STATE.search(line)) or any(
-            PROTECTED_PATH.search(m.group(1)) for p in PY_WRITES for m in p.finditer(line)
+        return has_protected_path(GUARD_STATE, line) or any(
+            has_protected_path(PROTECTED_PATH, m.group(1)) for p in PY_WRITES for m in p.finditer(line)
         )
     if program == "orca" and tokens[1:2] == ["terminal"]:
         return True
-    return any(("$(" in t or "`" in t) and PROTECTED_PATH.search(t) for t in tokens)
+    return any(("$(" in t or "`" in t) and has_protected_path(PROTECTED_PATH, t) for t in tokens)
 
 
 def ship_briefs(item):
@@ -438,7 +457,7 @@ def check_item_done(tokens):
 
 def check_bash(command, cwd, agy=False):
     shown = QUIET.sub("", command)
-    if any(PROTECTED_PATH.search(seg) and RUNS_INPUT.search(seg)
+    if any(has_protected_path(PROTECTED_PATH, seg) and RUNS_INPUT.search(seg)
            for seg in re.split(r"&&|\|\||[;\n]", shown)):
         return deny("守卫：海豚不改自己的守卫和设置；改动走 dolphin-self-change。", agy=agy)
     for tokens in simple_commands(shown):
