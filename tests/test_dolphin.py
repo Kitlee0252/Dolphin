@@ -983,8 +983,8 @@ class AntigravityGuardTest(InstalledHomeCase):
                     "orca automations create --name w --bot 海豚 --once --by 2026-12-20T09:00:00+08:00 --prompt x --item 4"]:
             self.assertEqual(self.agy_decision("run_command", {"CommandLine": cmd})[0], "allow", cmd)
         brief = self.write_brief(GOOD_SHIP)
-        self.assertEqual(self.agy_decision("run_command", {"CommandLine": "orca orchestration worker-start --spec-file %s --agent antigravity" % brief})[0], "deny")
-        self.assertEqual(self.agy_decision("run_command", {"CommandLine": "orca orchestration worker-start --spec-file %s --item 12 --agent antigravity" % brief})[0], "allow")
+        self.assertEqual(self.agy_decision("run_command", {"CommandLine": "orca orchestration worker-start --spec-file %s --agent antigravity --worktree new-child --repo x" % brief})[0], "deny")
+        self.assertEqual(self.agy_decision("run_command", {"CommandLine": "orca orchestration worker-start --spec-file %s --item 12 --agent antigravity --worktree new-child --repo x" % brief})[0], "allow")
 
     def test_manage_task_checks_send_input_and_allows_other_actions(self):
         self.assertEqual(self.agy_decision("manage_task", {"Action": "list"})[0], "allow")
@@ -1153,16 +1153,16 @@ class GuardTest(InstalledHomeCase):
     def test_dispatch_enforces_captain_coding_block(self):
         (self.home / "data/coding-principles.md").write_text("Coding principles:\n- KISS: simplest direct code.\n", encoding="utf-8")
         brief = self.write_brief(GOOD_SHIP)
-        decision, reason = self.decision("Bash", {"command": "orca orchestration worker-start --spec-file %s --item 12 --agent claude" % brief})
+        decision, reason = self.decision("Bash", {"command": "orca orchestration worker-start --spec-file %s --item 12 --agent claude --worktree new-child --repo x" % brief})
         self.assertEqual(decision, "deny")
         self.assertIn("coding principles", reason)
         (self.home / "data/coding-principles.md").write_text(CODING_BLOCK, encoding="utf-8")
-        decision, _ = self.decision("Bash", {"command": "orca orchestration worker-start --spec-file %s --item 12 --agent claude" % brief})
+        decision, _ = self.decision("Bash", {"command": "orca orchestration worker-start --spec-file %s --item 12 --agent claude --worktree new-child --repo x" % brief})
         self.assertEqual(decision, "allow")
 
     def test_dispatch_enforces_definition_of_done(self):
         brief = self.write_brief(GOOD_SHIP.replace(dod("direct-PR"), "Push it when done."))
-        decision, reason = self.decision("Bash", {"command": "orca orchestration worker-start --spec-file %s --item 12 --agent claude" % brief})
+        decision, reason = self.decision("Bash", {"command": "orca orchestration worker-start --spec-file %s --item 12 --agent claude --worktree new-child --repo x" % brief})
         self.assertEqual(decision, "deny")
         self.assertIn("Definition of done", reason)
 
@@ -1289,6 +1289,47 @@ class GuardTest(InstalledHomeCase):
         command = "orca orchestration worker-start --task task_1 --retry-of dispatch_1 --agent claude"
         self.assertEqual(self.decision("Bash", {"command": command})[0], "allow")
 
+    def test_dispatch_blocks_dolphin_home_worktree_and_allows_external(self):
+        brief = self.write_brief(GOOD_SHIP)
+        base = "orca orchestration worker-start --spec-file %s --item 12 --agent claude" % brief
+        link = self.tmp / "home-link"
+        link.symlink_to(self.home)
+        dotdot_home = "%s/sibling/../%s" % (self.home.parent, self.home.name)
+        tilde_env = dict(os.environ, HOME=str(self.home.parent))
+        tilde_home = "~/" + self.home.name
+        blocked = [
+            (base, None),
+            (base + " --worktree current", None),
+            (base + " --worktree active", None),
+            (base + " --worktree %s" % self.home, None),
+            (base + " --worktree %s/sub" % self.home, None),
+            (base + " --worktree path:%s" % self.home, None),
+            (base + " --worktree id:folder-repo::%s" % self.home, None),
+            (base + " --worktree %s" % link, None),
+            (base + " --worktree %s" % dotdot_home, None),
+            (base + " --worktree %s" % tilde_home, tilde_env),
+            (base + " --worktree current --terminal term_1", None),
+            (base + " --worktree ''", None),
+        ]
+        for command, env in blocked:
+            with self.subTest(blocked=command):
+                decision, reason = self.decision("Bash", {"command": command}, env=env)
+                self.assertEqual(decision, "deny", command)
+                self.assertIn("家目录", reason)
+        allowed = [
+            base + " --worktree new-child --repo example",
+            base + " --worktree new-top-level --repo example",
+            base + " --worktree id:gen-repo::/tmp/external-general",
+            base + " --worktree path:/tmp/external-general",
+            base + " --worktree identity:wt2:local:12345678-1234-1234-1234-1234567890ab",
+            base + " --terminal term_1",
+            "orca orchestration worker-start --task task_1 --retry-of dispatch_1 --agent claude",
+        ]
+        for command in allowed:
+            with self.subTest(allowed=command):
+                decision, reason = self.decision("Bash", {"command": command})
+                self.assertEqual(decision, "allow", "%s -> %s" % (command, reason))
+
     def test_once_wait_must_belong_to_an_item(self):
         command = "orca automations create --name w --bot 海豚 --once --by 2026-12-20T09:00:00+08:00 --prompt x"
         self.assertEqual(self.decision("Bash", {"command": command})[0], "deny")
@@ -1298,7 +1339,7 @@ class GuardTest(InstalledHomeCase):
         orca = StubOrca(self.tmp)
         orca.with_worker("13", "ctx_scout", "repo-1::/tmp/workspaces/example-site/mandarin")
         brief = self.write_brief(GOOD_SHIP)
-        dispatch = "orchestration worker-start --spec-file %s --agent claude" % brief
+        dispatch = "orchestration worker-start --spec-file %s --agent claude --worktree new-child --repo x" % brief
         once = "automations create --name w --once --by 2026-12-20T09:00:00+08:00 --prompt x"
         cases = [
             ("deny", dispatch),

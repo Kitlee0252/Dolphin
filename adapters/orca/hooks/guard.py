@@ -269,11 +269,48 @@ def option(tokens, name):
     return None
 
 
+def worktree_refusal(tail, cwd):
+    """Why this dispatch's --worktree targets Dolphin's home directory, or None."""
+    worktree = option(tail, "--worktree")
+    if worktree is None:
+        if option(tail, "--terminal"):
+            return None
+        return "不能把新 worker 派进海豚家目录：省略 --worktree 会落进海豚家目录，仓库任务用 --worktree new-child --repo <项目>，非仓库/跨项目任务用独立的通用文件夹工作区，复用现有终端传 --terminal <handle>"
+    if not worktree:
+        return "不能把新 worker 派进海豚家目录：--worktree 不能为空"
+    if worktree in ("current", "active"):
+        return "不能用 --worktree %s 把新 worker 派进海豚家目录，仓库任务用 --worktree new-child --repo <项目>，非仓库/跨项目任务用独立的通用文件夹工作区" % worktree
+    if worktree in ("new-child", "new-top-level"):
+        return None
+    raw = worktree
+    is_path = False
+    if raw.startswith("path:"):
+        raw = raw[len("path:"):]
+        is_path = True
+    elif raw.startswith("id:") and "::" in raw:
+        raw = raw.split("::", 1)[1]
+        is_path = True
+    elif raw in (".", "..") or raw.startswith(("/", "~", "./", "../")) or "/" in raw:
+        is_path = True
+    if not is_path:
+        return None
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = Path(cwd) / candidate
+    resolved = candidate.resolve()
+    if resolved == HOME or inside(resolved, HOME):
+        return "不能把新 worker 派进海豚家目录（%s），仓库任务用 --worktree new-child --repo <项目>，非仓库/跨项目任务用独立的通用文件夹工作区" % resolved
+    return None
+
+
 def check_dispatch(tokens, cwd):
     tail = tokens[tokens.index("worker-start") + 1:]
     if "--retry-of" in tail and "--task" in tail:
         return None
     problems = []
+    wt_problem = worktree_refusal(tail, cwd)
+    if wt_problem:
+        problems.append(wt_problem)
     if "--spec" in tail or any(t.startswith("--spec=") for t in tail):
         problems.append("用 --spec-file 指向 data/briefs/ 里的任务书，不用 --spec 直接写")
     item = option(tail, "--item")
