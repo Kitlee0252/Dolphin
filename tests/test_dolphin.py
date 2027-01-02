@@ -445,6 +445,13 @@ class InstalledHomeCase(unittest.TestCase):
 
 
 class InstallTest(InstalledHomeCase):
+    def test_soul_states_anti_sycophancy_in_source_and_installed_copy(self):
+        line = "- **只按事实说话，不奉承、不迎合；船长有错或要跑偏时当场指出，该泼冷水就直泼，宁可逆耳也不顺着把事做错。**"
+        source = (REPO / "core/SOUL.md").read_text(encoding="utf-8")
+        installed = (self.home / "SOUL.md").read_text(encoding="utf-8")
+        self.assertIn(line, source)
+        self.assertIn(line, installed)
+
     def test_install_renders_soul_skills_hooks_and_data(self):
         soul = (self.home / "SOUL.md").read_text(encoding="utf-8")
         self.assertTrue(soul.startswith("海豚（Dolphin）是船长的大副"))
